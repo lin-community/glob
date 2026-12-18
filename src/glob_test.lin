@@ -1,0 +1,376 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.fs
+import std.strings
+import std.testing
+
+fun MustMatch(t: ^testing.Test, pattern: String, text: String) -> Bool {
+	match Match(pattern, text) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected Match error for '" + pattern + "': " + e)
+			false
+		}
+	}
+}
+
+fun MustMatchText(t: ^testing.Test, pattern: String, text: String) -> Bool {
+	match MatchText(pattern, text) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected MatchText error for '" + pattern + "': " + e)
+			false
+		}
+	}
+}
+
+fun MustMatchFold(t: ^testing.Test, pattern: String, path: String) -> Bool {
+	match MatchFold(pattern, path) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected MatchFold error for '" + pattern + "': " + e)
+			false
+		}
+	}
+}
+
+@Test
+fun TestBasicWildcardsAndEscapes(t: ^testing.Test) {
+	t.Assert(MustMatch(t, "", ""))
+	t.Assert(!MustMatch(t, "", "a"))
+	t.Assert(MustMatch(t, "*", ""))
+	t.Assert(MustMatch(t, "*", "main.lin"))
+	t.Assert(MustMatch(t, "*", ".gitignore"))
+	t.Assert(!MustMatch(t, "*", "src/main.lin"))
+	t.Assert(!MustMatch(t, "?", ""))
+	t.Assert(!MustMatch(t, "?", "/"))
+	t.Assert(MustMatch(t, "?.lin", "a.lin"))
+	t.Assert(!MustMatch(t, "?.lin", "ab.lin"))
+	t.Assert(MustMatch(t, "src/*.lin", "src/glob.lin"))
+	t.Assert(!MustMatch(t, "src/*.lin", "src/sub/glob.lin"))
+
+	// UTF-8 single-codepoint matching for `?`
+	t.Assert(MustMatch(t, "?.txt", "中.txt"))
+	t.Assert(MustMatch(t, "?.txt", "🍄.txt"))
+	t.Assert(!MustMatch(t, "?.txt", "中文.txt"))
+	t.Assert(MustMatch(t, "??.txt", "中🍄.txt"))
+
+	// Backslash character escaping and Escape() helper
+	t.Assert(MustMatch(t, "file\\*.txt", "file*.txt"))
+	t.Assert(!MustMatch(t, "file\\*.txt", "file123.txt"))
+	t.Assert(MustMatch(t, "file\\?.txt", "file?.txt"))
+	t.Assert(!MustMatch(t, "file\\?.txt", "fileA.txt"))
+	t.Assert(MustMatch(t, "a\\[0\\]\\{x\\}.lin", "a[0]{x}.lin"))
+	t.Assert(MustMatch(t, "a\\\\b", "a\\b"))
+	t.Assert(MustMatch(t, "a\\/b", "a/b"))
+
+	let special = "report_[2026]*?{draft}\\v1.txt"
+	let escaped = Escape(special)
+	t.Assert(MustMatch(t, escaped, special))
+	t.Assert(!MustMatch(t, escaped, "report_2026_x_draft_v1.txt"))
+}
+
+@Test
+fun TestGlobstarPathSegments(t: ^testing.Test) {
+	// `**/*.lin`: zero, one, and many directory segments
+	t.Assert(MustMatch(t, "**/*.lin", "main.lin"))
+	t.Assert(MustMatch(t, "**/*.lin", "src/main.lin"))
+	t.Assert(MustMatch(t, "**/*.lin", "src/a/b/c/main.lin"))
+	t.Assert(!MustMatch(t, "**/*.lin", "src/a/b/main.toml"))
+
+	// `src/**/test_*.lin`: zero, one, and many intermediate segments
+	t.Assert(MustMatch(t, "src/**/test_*.lin", "src/test_glob.lin"))
+	t.Assert(MustMatch(t, "src/**/test_*.lin", "src/unit/test_glob.lin"))
+	t.Assert(MustMatch(t, "src/**/test_*.lin", "src/a/b/c/test_glob.lin"))
+	t.Assert(!MustMatch(t, "src/**/test_*.lin", "other/test_glob.lin"))
+	t.Assert(!MustMatch(t, "src/**/test_*.lin", "src_extra/test_glob.lin"))
+	t.Assert(!MustMatch(t, "src/**/test_*.lin", "src/sub/my_test_glob.lin"))
+
+	// `a/**`: zero or more trailing segments
+	t.Assert(MustMatch(t, "a/**", "a"))
+	t.Assert(MustMatch(t, "a/**", "a/"))
+	t.Assert(MustMatch(t, "a/**", "a/b"))
+	t.Assert(MustMatch(t, "a/**", "a/b/c.lin"))
+	t.Assert(!MustMatch(t, "a/**", "ab"))
+	t.Assert(!MustMatch(t, "a/**", "b/a"))
+
+	// `**/foo`: zero or more leading segments, including repeated `foo` segments
+	t.Assert(MustMatch(t, "**/foo", "foo"))
+	t.Assert(MustMatch(t, "**/foo", "a/foo"))
+	t.Assert(MustMatch(t, "**/foo", "a/foo/b/foo"))
+	t.Assert(!MustMatch(t, "**/foo", "barfoo"))
+	t.Assert(!MustMatch(t, "**/foo", "a/foo/bar"))
+
+	// Consecutive globstars & absolute leading slash
+	t.Assert(MustMatch(t, "**", ""))
+	t.Assert(MustMatch(t, "**", "a/b/c"))
+	t.Assert(MustMatch(t, "a/**/**/b", "a/b"))
+	t.Assert(MustMatch(t, "a/**/**/b", "a/x/y/b"))
+	t.Assert(MustMatch(t, "/**/*.lin", "/main.lin"))
+	t.Assert(MustMatch(t, "/**/*.lin", "/a/b/main.lin"))
+	t.Assert(!MustMatch(t, "/**/*.lin", "a/b/main.lin"))
+
+	// Inline `**` within a segment & escaped `\*\*`
+	t.Assert(MustMatch(t, "**.lin", "main.lin"))
+	t.Assert(MustMatch(t, "**.lin", "a/b/main.lin"))
+	t.Assert(MustMatch(t, "src/**/foo**.lin", "src/foo.lin"))
+	t.Assert(MustMatch(t, "src/**/foo**.lin", "src/a/foo_bar/baz.lin"))
+	t.Assert(MustMatch(t, "\\*\\*", "**"))
+	t.Assert(!MustMatch(t, "\\*\\*", "a/b"))
+}
+
+@Test
+fun TestCharacterClassesAndBoundaries(t: ^testing.Test) {
+	t.Assert(MustMatch(t, "[abc].lin", "b.lin"))
+	t.Assert(!MustMatch(t, "[abc].lin", "d.lin"))
+	t.Assert(MustMatch(t, "[a-z0-9_].lin", "g.lin"))
+	t.Assert(MustMatch(t, "[a-z0-9_].lin", "7.lin"))
+	t.Assert(MustMatch(t, "[a-z0-9_].lin", "_.lin"))
+	t.Assert(!MustMatch(t, "[a-z0-9_].lin", "G.lin"))
+
+	// Negated `[!...]` and `[^...]` never match `/` in path mode
+	t.Assert(MustMatch(t, "[!0-9]", "a"))
+	t.Assert(!MustMatch(t, "[!0-9]", "5"))
+	t.Assert(!MustMatch(t, "[!0-9]", "/"))
+	t.Assert(MustMatch(t, "[^a-z]", "9"))
+	t.Assert(!MustMatch(t, "[^a-z]", "m"))
+	t.Assert(!MustMatch(t, "a/[^x]/b", "a//b"))
+
+	// Literal `]` and `-` at character class boundaries & escaped `\-` / `\]`
+	t.Assert(MustMatch(t, "[]]", "]"))
+	t.Assert(MustMatch(t, "[]a]", "]"))
+	t.Assert(MustMatch(t, "[]a]", "a"))
+	t.Assert(MustMatch(t, "[!]]", "a"))
+	t.Assert(!MustMatch(t, "[!]]", "]"))
+	t.Assert(MustMatch(t, "[^]]", "x"))
+	t.Assert(!MustMatch(t, "[^]]", "]"))
+	t.Assert(MustMatch(t, "[-]", "-"))
+	t.Assert(MustMatch(t, "[-a]", "-"))
+	t.Assert(MustMatch(t, "[-a]", "a"))
+	t.Assert(!MustMatch(t, "[-a]", "b"))
+	t.Assert(MustMatch(t, "[a-]", "-"))
+	t.Assert(MustMatch(t, "[a-]", "a"))
+	t.Assert(MustMatch(t, "[a\\-z]", "-"))
+	t.Assert(!MustMatch(t, "[a\\-z]", "m"))
+	t.Assert(MustMatch(t, "[\\]]", "]"))
+	t.Assert(MustMatch(t, "[\\\\]", "\\"))
+
+	// Unicode character class
+	t.Assert(MustMatch(t, "[中英🍄].txt", "🍄.txt"))
+	t.Assert(!MustMatch(t, "[中英🍄].txt", "日.txt"))
+}
+
+@Test
+fun TestBraceAlternation(t: ^testing.Test) {
+	t.Assert(MustMatch(t, "*.{lin,toml,md}", "glob.lin"))
+	t.Assert(MustMatch(t, "*.{lin,toml,md}", "lin.toml"))
+	t.Assert(MustMatch(t, "*.{lin,toml,md}", "README.md"))
+	t.Assert(!MustMatch(t, "*.{lin,toml,md}", "Cargo.lock"))
+
+	// Multiple sequential & nested brace expansions
+	let multi = "{src,tests}/*.{lin,md}"
+	t.Assert(MustMatch(t, multi, "src/glob.lin"))
+	t.Assert(MustMatch(t, multi, "src/NOTES.md"))
+	t.Assert(MustMatch(t, multi, "tests/smoke.lin"))
+	t.Assert(!MustMatch(t, multi, "docs/NOTES.md"))
+
+	let nested = "{README.md,{src,tests/{unit,e2e}}/**/*.lin}"
+	t.Assert(MustMatch(t, nested, "README.md"))
+	t.Assert(MustMatch(t, nested, "src/glob.lin"))
+	t.Assert(MustMatch(t, nested, "src/internal/nfa.lin"))
+	t.Assert(MustMatch(t, nested, "tests/unit/a.lin"))
+	t.Assert(MustMatch(t, nested, "tests/e2e/sub/b.lin"))
+	t.Assert(!MustMatch(t, nested, "tests/bench/b.lin"))
+
+	// Empty alternative, globstar inside braces, and braces/commas inside `[...]` or escaped
+	t.Assert(MustMatch(t, "config.toml{,.bak}", "config.toml"))
+	t.Assert(MustMatch(t, "config.toml{,.bak}", "config.toml.bak"))
+	t.Assert(MustMatch(t, "src/{**,sub}/test.lin", "src/test.lin"))
+	t.Assert(MustMatch(t, "src/{**,sub}/test.lin", "src/a/b/test.lin"))
+	t.Assert(MustMatch(t, "[{,}]", "{"))
+	t.Assert(MustMatch(t, "[{,}]", ","))
+	t.Assert(MustMatch(t, "[{,}]", "}"))
+	t.Assert(MustMatch(t, "{[a,b],c}", ","))
+	t.Assert(MustMatch(t, "{[a,b],c}", "c"))
+	t.Assert(MustMatch(t, "\\{a,b\\}", "{a,b}"))
+	t.Assert(MustMatch(t, "{a\\,b,c}", "a,b"))
+}
+
+@Test
+fun TestMatchTextAndMatchFold(t: ^testing.Test) {
+	// MatchText: `*`, `?`, `[!...]` match `/` and newlines
+	t.Assert(MustMatchText(t, "src/*.lin", "src/a/b/c.lin"))
+	t.Assert(MustMatchText(t, "a?b", "a/b"))
+	t.Assert(MustMatchText(t, "a[!x]b", "a/b"))
+	t.Assert(MustMatchText(t, "*ERROR*line *", "2026/12/18 [ERROR] failed\nline 42"))
+	t.Assert(!MustMatchText(t, "*WARN*", "2026/12/18 [INFO] ok"))
+
+	// MatchFold: ASCII case-insensitive + `\` normalized to `/`
+	t.Assert(MustMatchFold(t, "src/**/*.lin", "SRC\\App\\MAIN.LIN"))
+	t.Assert(MustMatchFold(t, "SRC\\**\\*.{LIN,TOML}", "src/pkg/Lin.Toml"))
+	t.Assert(MustMatchFold(t, "[a-f]*.lin", "Config.LIN"))
+	t.Assert(MustMatchFold(t, "[A-F]*.lin", "config.lin"))
+	t.Assert(!MustMatchFold(t, "[!a-f]*.lin", "Config.LIN"))
+	t.Assert(!MustMatchFold(t, "src/*.lin", "SRC\\sub\\MAIN.LIN"))
+
+	// ValidateWith when backslashEscape is disabled allows trailing `\`
+	if let .Err(e) = ValidateWith("SRC\\", Options{ backslashEscape: false; normalizeBackslash: true }) {
+		t.Fail("expected trailing backslash to be valid when escaping is disabled: " + e)
+	}
+}
+
+@Test
+fun TestValidateMalformedPatterns(t: ^testing.Test) {
+	if let .Err(e) = Validate("src/**/*.{lin,toml}") {
+		t.Fail("valid pattern failed Validate: " + e)
+	}
+
+	let badPatterns = ["[abc", "[]", "[!]", "[^]", "[a-", "[z-a]", "{a,b", "{a,{b,c}", "trailing\\", "[abc\\", "{ok,[unclosed}", "{ok,[z-a]}", "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"]
+	for pat in badPatterns {
+		if let .Ok(_) = Validate(pat) {
+			t.Fail("expected Validate to reject malformed pattern: " + pat)
+		}
+		if let .Ok(_) = Match(pat, "anything") {
+			t.Fail("expected Match to reject malformed pattern: " + pat)
+		}
+	}
+}
+
+@Test
+fun TestNonExponentialPathologicalPatterns(t: ^testing.Test) {
+	let manyAs = "a".Repeat(64)
+	let patChar = "a*a*a*a*a*a*a*a*a*a*a*a*b"
+	t.Assert(!MustMatch(t, patChar, manyAs))
+	t.Assert(MustMatch(t, patChar, manyAs + "b"))
+	t.Assert(!MustMatchText(t, "*" + patChar, manyAs))
+	t.Assert(MustMatchText(t, "*" + patChar, manyAs + "b"))
+
+	// Segment-level pathological `**` chain
+	let deepPath = "a/".Repeat(32) + "a"
+	let patSeg = "**/a/**/a/**/a/**/a/**/a/**/a/**/a/**/b"
+	t.Assert(!MustMatch(t, patSeg, deepPath))
+	t.Assert(MustMatch(t, patSeg, deepPath + "/b"))
+
+	// Inline-globstar NFA pathological chain
+	let patInline = "**a**a**a**a**a**a**a**b"
+	t.Assert(!MustMatch(t, patInline, deepPath))
+	t.Assert(MustMatch(t, patInline, deepPath + "b"))
+}
+
+@Test
+fun TestFilterAndCompiledPattern(t: ^testing.Test) {
+	let paths = ["README.md", "lin.toml", "src/glob.lin", "src/glob_test.lin", "src/internal/nfa.lin", "docs/guide.md", "target/app.exe"]
+	let matched: List[String] = match Filter("src/**/*.lin", paths) {
+		.Ok(list) => list
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(matched.Len(), 3)
+	t.Equal(matched[0], "src/glob.lin")
+	t.Equal(matched[1], "src/glob_test.lin")
+	t.Equal(matched[2], "src/internal/nfa.lin")
+
+	if let .Ok(_) = Filter("[unclosed", paths) {
+		t.Fail("expected Filter to return error on malformed pattern")
+	}
+}
+
+@When(BuildTarget.HAS_OS_IO)
+@Test
+fun TestFindInDirWithTempDir(t: ^testing.Test) {
+	let root = t.TempDir() + "/lin_community_glob_suite"
+	t.Assert(fs.EnsureDir(root + "/src/internal"))
+	t.Assert(fs.EnsureDir(root + "/tests/unit"))
+	t.Assert(fs.EnsureDir(root + "/ignored_dir/deep"))
+
+	t.Assert(fs.WriteText(root + "/lin.toml", "[package]\n"))
+	t.Assert(fs.WriteText(root + "/README.md", "# glob\n"))
+	t.Assert(fs.WriteText(root + "/src/glob.lin", "// glob\n"))
+	t.Assert(fs.WriteText(root + "/src/test_glob.lin", "// test\n"))
+	t.Assert(fs.WriteText(root + "/src/internal/test_nfa.lin", "// nfa\n"))
+	t.Assert(fs.WriteText(root + "/tests/unit/smoke.lin", "// smoke\n"))
+	t.Assert(fs.WriteText(root + "/ignored_dir/deep/skip.txt", "skip\n"))
+
+	let allLin: List[String] = match FindInDir(root, "**/*.lin") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(allLin.Len(), 4)
+	t.Equal(allLin[0], "src/glob.lin")
+	t.Equal(allLin[1], "src/internal/test_nfa.lin")
+	t.Equal(allLin[2], "src/test_glob.lin")
+	t.Equal(allLin[3], "tests/unit/smoke.lin")
+
+	let srcTests: List[String] = match FindInDir(root, "src/**/test_*.lin") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(srcTests.Len(), 2)
+	t.Equal(srcTests[0], "src/internal/test_nfa.lin")
+	t.Equal(srcTests[1], "src/test_glob.lin")
+
+	let rootConfigs: List[String] = match FindInDir(root, "./*.{toml,md}") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(rootConfigs.Len(), 2)
+	t.Equal(rootConfigs[0], "README.md")
+	t.Equal(rootConfigs[1], "lin.toml")
+
+	let topDirs: List[String] = match FindInDir(root, "*/") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(topDirs.Len(), 3)
+	t.Equal(topDirs[0], "ignored_dir")
+	t.Equal(topDirs[1], "src")
+	t.Equal(topDirs[2], "tests")
+
+	let filesOnly: List[String] = match FindFilesInDir(root, "src/**") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(filesOnly.Len(), 3)
+	t.Equal(filesOnly[0], "src/glob.lin")
+	t.Equal(filesOnly[1], "src/internal/test_nfa.lin")
+	t.Equal(filesOnly[2], "src/test_glob.lin")
+
+	// UTF-8 filenames in directory walk
+	let utf8Root = t.TempDir() + "/lin_community_glob_utf8"
+	t.Assert(fs.EnsureDir(utf8Root + "/文档"))
+	t.Assert(fs.WriteText(utf8Root + "/文档/说明_1.md", "# 说明\n"))
+	t.Assert(fs.WriteText(utf8Root + "/文档/草稿.txt", "draft\n"))
+	let utf8Md: List[String] = match FindInDir(utf8Root, "**/*.md") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(utf8Md.Len(), 1)
+	t.Equal(utf8Md[0], "文档/说明_1.md")
+
+	if let .Ok(_) = FindInDir(root, "[bad") {
+		t.Fail("expected FindInDir to fail on invalid pattern")
+	}
+	if let .Ok(_) = FindInDir(root + "/does_not_exist", "*.lin") {
+		t.Fail("expected FindInDir to fail on missing directory")
+	}
+}
