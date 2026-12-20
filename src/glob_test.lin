@@ -477,7 +477,6 @@ fun BenchGlobExtremeWildcards(b: ^testing.Bench) {
 	})
 
 	let patSeg = match Pattern.Compile("**/a/**/a/**/a/**/a/**/a/**/a/**/b") {
-
 		.Ok(p) => p
 		.Err(_) => return
 	}
@@ -489,13 +488,11 @@ fun BenchGlobExtremeWildcards(b: ^testing.Bench) {
 	})
 
 	let patInline = match Pattern.Compile("**a**a**a**a**a**a**b") {
-
 		.Ok(p) => p
 		.Err(_) => return
 	}
 
 	b.Run("inline_nfa_48", (sb) => {
-
 		sb.SetBytes(inputSeg.Len())
 		sb.Iter(() => { sb.Keep(patInline.Match(inputSeg)) })
 	})
