@@ -3,13 +3,17 @@
 import std.fs
 import std.strings
 
-fun MaxBraceExpansions() -> I64 {
-	1024
-}
-
-fun MaxWalkDepth() -> I64 {
-	64
-}
+// RFC/implementation limits and ASCII/UTF-8 constants.
+const MAX_BRACE_EXPANSIONS: I64 = 1024
+const MAX_WALK_DEPTH: I64 = 64
+const CP_SLASH: U32 = 47 as U32
+const ASCII_UPPER_A: U32 = 65 as U32
+const ASCII_UPPER_Z: U32 = 90 as U32
+const ASCII_LOWER_A: U32 = 97 as U32
+const ASCII_LOWER_Z: U32 = 122 as U32
+const ASCII_CASE_DELTA: U32 = 32 as U32
+const UTF8_ASCII_LIMIT: U8 = 0x80 as U8
+const UTF8_INVALID_BASE: U32 = 0x110000 as U32
 
 /// Configuration options for glob pattern compilation and matching.
 pub struct Options {
@@ -40,7 +44,14 @@ struct Tok {
 
 struct PathSeg {
 	isGlobstar: Bool = false
+	isLiteral: Bool = false
+	literal: String = ""
 	tokens: List[Tok] = []
+}
+
+struct SegSpan {
+	start: I64
+	end: I64
 }
 
 enum NfaOp {
@@ -76,18 +87,18 @@ pub struct Pattern {
 }
 
 fun ToAsciiLowerCp(cp: U32) -> U32 {
-	if cp >= 65 as U32 && cp <= 90 as U32 {
-		cp + 32 as U32
+	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
+		cp + ASCII_CASE_DELTA
 	} else {
 		cp
 	}
 }
 
 fun ToggleAsciiCaseCp(cp: U32) -> U32 {
-	if cp >= 65 as U32 && cp <= 90 as U32 {
-		cp + 32 as U32
-	} else if cp >= 97 as U32 && cp <= 122 as U32 {
-		cp - 32 as U32
+	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
+		cp + ASCII_CASE_DELTA
+	} else if cp >= ASCII_LOWER_A && cp <= ASCII_LOWER_Z {
+		cp - ASCII_CASE_DELTA
 	} else {
 		cp
 	}
@@ -121,7 +132,7 @@ fun NormalizeSlashes(s: String) -> String {
 fun NextCodePoint(s: String, idx: I64) -> struct(U32, I64) {
 	let n = s.Len()
 	let b0 = s.ByteAt(idx)
-	if b0 < 0x80 as U8 { return .(b0 as U32, 1) }
+	if b0 < UTF8_ASCII_LIMIT { return .(b0 as U32, 1) }
 	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 && idx + 1 < n {
 		let b1 = s.ByteAt(idx + 1)
 		if b1 >= 0x80 as U8 && b1 <= 0xBF as U8 {
@@ -158,37 +169,77 @@ fun NextCodePoint(s: String, idx: I64) -> struct(U32, I64) {
 			return .(cp, 4)
 		}
 	}
-	.(0x110000 as U32 + b0 as U32, 1)
+	.(UTF8_INVALID_BASE + b0 as U32, 1)
 }
 
-fun DecodeCodePoints(s: String) -> List[U32] {
-	let out: List[U32] = []
-	var i = 0
-	for i < s.Len() {
-		let step = NextCodePoint(s, i)
-		out.Push(step.0)
-		i += step.1
+fun ReadPatternCodePoint(s: String, idx: I64, allowEscape: Bool, errMsg: String) -> struct(U32, I64) ! String {
+	if allowEscape && s.ByteAt(idx) == b'\\' {
+		if idx + 1 >= s.Len() { return .Err(errMsg) }
+		let step = NextCodePoint(s, idx + 1)
+		return .Ok(.(step.0, idx + 1 + step.1))
 	}
-	out
+	let step = NextCodePoint(s, idx)
+	.Ok(.(step.0, idx + step.1))
 }
 
-fun SplitPathCodePoints(s: String) -> List[List[U32]] {
-	let segs: List[List[U32]] = []
-	var cur: List[U32] = []
+fun SplitPathSpans(s: String) -> List[SegSpan] {
+	let segs: List[SegSpan] = []
+	let n = s.Len()
+	var start = 0
 	var i = 0
-	for i < s.Len() {
+	for i < n {
 		if s.ByteAt(i) == b'/' {
-			segs.Push(cur)
-			cur = []
-			i += 1
-		} else {
-			let step = NextCodePoint(s, i)
-			cur.Push(step.0)
-			i += step.1
+			segs.Push(SegSpan{ start: start; end: i })
+			start = i + 1
 		}
+		i += 1
 	}
-	segs.Push(cur)
+	segs.Push(SegSpan{ start: start; end: n })
 	segs
+}
+
+fun AppendCodePointUtf8(sb: StringBuilder, cp: U32) -> Bool {
+	if cp >= UTF8_INVALID_BASE { return false }
+	if cp < 0x80 as U32 {
+		sb.AppendByte(cp as U8)
+	} else if cp < 0x800 as U32 {
+		sb.AppendByte((0xC0 as U32 | cp >> 6) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	} else if cp < 0x10000 as U32 {
+		sb.AppendByte((0xE0 as U32 | cp >> 12) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 6 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	} else {
+		sb.AppendByte((0xF0 as U32 | cp >> 18) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 12 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 6 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	}
+	true
+}
+
+fun SpanEqualsLiteral(s: String, span: SegSpan, lit: String, caseInsensitive: Bool) -> Bool {
+	let spanLen = span.end - span.start
+	if spanLen != lit.Len() { return false }
+	var i = 0
+	if !caseInsensitive {
+		for i < spanLen {
+			if s.ByteAt(span.start + i) != lit.ByteAt(i) { return false }
+			i += 1
+		}
+		return true
+	}
+	for i < spanLen {
+		let a = s.ByteAt(span.start + i)
+		let b = lit.ByteAt(i)
+		if a != b {
+			let la = if a >= b'A' && a <= b'Z' { a + 32 as U8 } else { a }
+			let lb = if b >= b'A' && b <= b'Z' { b + 32 as U8 } else { b }
+			if la != lb { return false }
+		}
+		i += 1
+	}
+	true
 }
 
 fun SkipCharClass(s: String, openIdx: I64, allowEscape: Bool) -> I64 ! String {
@@ -201,16 +252,8 @@ fun SkipCharClass(s: String, openIdx: I64, allowEscape: Bool) -> I64 ! String {
 		let b = s.ByteAt(i)
 		if b == b']' && !first { return .Ok(i + 1) }
 		first = false
-		if allowEscape && b == b'\\' {
-			if i + 1 >= s.Len() {
-				return .Err("glob: trailing backslash escape in character class")
-			}
-			let step = NextCodePoint(s, i + 1)
-			i = i + 1 + step.1
-		} else {
-			let step = NextCodePoint(s, i)
-			i += step.1
-		}
+		let step = try ReadPatternCodePoint(s, i, allowEscape, "glob: trailing backslash escape in character class")
+		i = step.1
 	}
 	.Err("glob: unclosed '[' in pattern")
 }
@@ -229,38 +272,18 @@ fun ParseCharClass(s: String, openIdx: I64, allowEscape: Bool) -> struct(Tok, I6
 			return .Ok(.(Tok{ kind: .CharClass; negated: negated; ranges: ranges }, i + 1))
 		}
 		first = false
-		var lo: U32 = 0
-		if allowEscape && s.ByteAt(i) == b'\\' {
-			if i + 1 >= s.Len() {
-				return .Err("glob: trailing backslash escape in character class")
-			}
-			let step = NextCodePoint(s, i + 1)
-			lo = step.0
-			i = i + 1 + step.1
-		} else {
-			let step = NextCodePoint(s, i)
-			lo = step.0
-			i += step.1
-		}
+		let loStep = try ReadPatternCodePoint(s, i, allowEscape, "glob: trailing backslash escape in character class")
+		let lo = loStep.0
+		i = loStep.1
 
 		if i < s.Len() && s.ByteAt(i) == b'-' {
 			if i + 1 >= s.Len() { return .Err("glob: unclosed '[' in pattern") }
 			if s.ByteAt(i + 1) == b']' {
 				ranges.Push(CharRange{ lo: lo; hi: lo })
 			} else {
-				var hi: U32 = 0
-				if allowEscape && s.ByteAt(i + 1) == b'\\' {
-					if i + 2 >= s.Len() {
-						return .Err("glob: trailing backslash escape in character class")
-					}
-					let step = NextCodePoint(s, i + 2)
-					hi = step.0
-					i = i + 2 + step.1
-				} else {
-					let step = NextCodePoint(s, i + 1)
-					hi = step.0
-					i = i + 1 + step.1
-				}
+				let hiStep = try ReadPatternCodePoint(s, i + 1, allowEscape, "glob: trailing backslash escape in character class")
+				let hi = hiStep.0
+				i = hiStep.1
 				if hi < lo { return .Err("glob: invalid character range in character class") }
 				ranges.Push(CharRange{ lo: lo; hi: hi })
 			}
@@ -400,6 +423,30 @@ fun MakePathSeg(tokens: List[Tok]) -> PathSeg {
 			return PathSeg{ isGlobstar: true; tokens: [] }
 		}
 	}
+	var allLit = true
+	let sb = StringBuilder.New()
+	for tok in tokens {
+		match tok.kind {
+			.Literal(cp) => {
+				if !AppendCodePointUtf8(sb, cp) {
+					allLit = false
+					break
+				}
+			}
+			_ => {
+				allLit = false
+				break
+			}
+		}
+	}
+	if allLit {
+		return PathSeg{
+			isGlobstar: false
+			isLiteral: true
+			literal: sb.Build()
+			tokens: tokens
+		}
+	}
 	PathSeg{ isGlobstar: false; tokens: tokens }
 }
 
@@ -419,7 +466,7 @@ fun EmitAnyNonSlashLoop(insts: List[NfaInst]) {
 
 fun BuildPathNfa(segs: List[PathSeg]) -> List[NfaInst] {
 	let insts: List[NfaInst] = []
-	let slashTok = Tok{ kind: .Literal(47 as U32) }
+	let slashTok = Tok{ kind: .Literal(CP_SLASH) }
 	let k = segs.Len()
 
 	if k == 1 && segs[0].isGlobstar {
@@ -485,7 +532,7 @@ fun CompilePathBranch(s: String, allowEscape: Bool) -> CompiledBranch ! String {
 			}
 			let step = NextCodePoint(s, i + 1)
 			i = i + 1 + step.1
-			if step.0 == 47 as U32 {
+			if step.0 == CP_SLASH {
 				rawSegs.Push(MakePathSeg(curTokens))
 				curTokens = []
 			} else {
@@ -581,14 +628,14 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 			}
 		}
 		.AnyOne => {
-			if slashIsSep && ch == 47 as U32 {
+			if slashIsSep && ch == CP_SLASH {
 				false
 			} else {
 				true
 			}
 		}
 		.CharClass => {
-			if slashIsSep && ch == 47 as U32 { return false }
+			if slashIsSep && ch == CP_SLASH { return false }
 			let alt = if caseInsensitive { ToggleAsciiCaseCp(ch) } else { ch }
 			var matched = false
 			for r in tok.ranges {
@@ -604,7 +651,7 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 			}
 		}
 		.AnySeq => {
-			if slashIsSep && ch == 47 as U32 {
+			if slashIsSep && ch == CP_SLASH {
 				false
 			} else {
 				true
@@ -614,17 +661,16 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 	}
 }
 
-/// Non-backtracking linear/polynomial-time single-level wildcard matcher (Russ Cox algorithm).
-fun MatchTokens(tokens: List[Tok], chars: List[U32], slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
+/// Non-backtracking linear/polynomial-time single-level wildcard matcher directly over UTF-8 byte spans.
+fun MatchTokensSpan(tokens: List[Tok], s: String, start: I64, end: I64, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
 	let m = tokens.Len()
-	let n = chars.Len()
 	var px = 0
-	var tx = 0
+	var tx = start
 	var nextPx = 0
-	var nextTx = 0
+	var nextTx = start
 	var hasStar = false
 
-	for px < m || tx < n {
+	for px < m || tx < end {
 		if px < m {
 			let tok = tokens[px]
 			let isStar = match tok.kind {
@@ -635,20 +681,33 @@ fun MatchTokens(tokens: List[Tok], chars: List[U32], slashIsSep: Bool, caseInsen
 			if isStar {
 				hasStar = true
 				nextPx = px + 1
-				nextTx = tx + 1
+				if tx < end {
+					let step = NextCodePoint(s, tx)
+					nextTx = tx + step.1
+				} else {
+					nextTx = end + 1
+				}
 				px += 1
 				continue
 			}
-			if tx < n && TokenMatches(tok, chars[tx], slashIsSep, caseInsensitive) {
-				px += 1
-				tx += 1
-				continue
+			if tx < end {
+				let step = NextCodePoint(s, tx)
+				if TokenMatches(tok, step.0, slashIsSep, caseInsensitive) {
+					px += 1
+					tx += step.1
+					continue
+				}
 			}
 		}
-		if hasStar && nextTx <= n {
+		if hasStar && nextTx <= end {
 			px = nextPx
 			tx = nextTx
-			nextTx += 1
+			if nextTx < end {
+				let step = NextCodePoint(s, nextTx)
+				nextTx += step.1
+			} else {
+				nextTx = end + 1
+			}
 			continue
 		}
 		return false
@@ -656,8 +715,15 @@ fun MatchTokens(tokens: List[Tok], chars: List[U32], slashIsSep: Bool, caseInsen
 	true
 }
 
+fun MatchSegSpan(seg: PathSeg, s: String, span: SegSpan, caseInsensitive: Bool) -> Bool {
+	if seg.isLiteral {
+		return SpanEqualsLiteral(s, span, seg.literal, caseInsensitive)
+	}
+	MatchTokensSpan(seg.tokens, s, span.start, span.end, true, caseInsensitive)
+}
+
 /// Non-backtracking segment-level `**` matcher without exponential blowup.
-fun MatchSegments(patSegs: List[PathSeg], txtSegs: List[List[U32]], caseInsensitive: Bool) -> Bool {
+fun MatchSegmentsSpan(patSegs: List[PathSeg], s: String, txtSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
 	let pLen = patSegs.Len()
 	let tLen = txtSegs.Len()
 	var px = 0
@@ -676,7 +742,7 @@ fun MatchSegments(patSegs: List[PathSeg], txtSegs: List[List[U32]], caseInsensit
 				px += 1
 				continue
 			}
-			if tx < tLen && MatchTokens(seg.tokens, txtSegs[tx], true, caseInsensitive) {
+			if tx < tLen && MatchSegSpan(seg, s, txtSegs[tx], caseInsensitive) {
 				px += 1
 				tx += 1
 				continue
@@ -693,12 +759,13 @@ fun MatchSegments(patSegs: List[PathSeg], txtSegs: List[List[U32]], caseInsensit
 	true
 }
 
-fun AddNfaState(insts: List[NfaInst], states: List[I64], visited: List[Bool], startPc: I64) {
-	let stack: List[I64] = [startPc]
+fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen: I64, stack: List[I64], startPc: I64) {
+	stack.Clear()
+	stack.Push(startPc)
 	for stack.Len() > 0 {
 		let pc = stack.Pop()
-		if pc < 0 || pc >= insts.Len() || visited[pc] { continue }
-		visited[pc] = true
+		if pc < 0 || pc >= insts.Len() || seenGen[pc] == gen { continue }
+		seenGen[pc] = gen
 		let inst = insts[pc]
 		match inst.op {
 			.Jump => stack.Push(inst.t1)
@@ -711,49 +778,52 @@ fun AddNfaState(insts: List[NfaInst], states: List[I64], visited: List[Bool], st
 	}
 }
 
-fun MatchNfa(insts: List[NfaInst], chars: List[U32], caseInsensitive: Bool) -> Bool {
+fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool {
 	let numStates = insts.Len()
 	if numStates == 0 { return false }
 
 	var curr: List[I64] = []
-	let initVisited: List[Bool] = []
+	var next: List[I64] = []
+	let stack: List[I64] = []
+	let seenGen: List[I64] = []
 	var vi = 0
 	for vi < numStates {
-		initVisited.Push(false)
+		seenGen.Push(0)
 		vi += 1
 	}
-	AddNfaState(insts, curr, initVisited, 0)
 
-	var ci = 0
-	for ci < chars.Len() {
+	var gen: I64 = 1
+	AddNfaState(insts, curr, seenGen, gen, stack, 0)
+
+	let n = s.Len()
+	var idx = 0
+	for idx < n {
 		if curr.Len() == 0 { return false }
-		let ch = chars[ci]
-		let next: List[I64] = []
-		let visited: List[Bool] = []
-		var k = 0
-		for k < numStates {
-			visited.Push(false)
-			k += 1
-		}
+		let step = NextCodePoint(s, idx)
+		let ch = step.0
+		idx += step.1
+		next.Clear()
+		gen += 1
 		for pc in curr {
 			let inst = insts[pc]
 			match inst.op {
-				.AnyChar => AddNfaState(insts, next, visited, pc + 1)
+				.AnyChar => AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
 				.AnyNonSlash => {
-					if ch != 47 as U32 {
-						AddNfaState(insts, next, visited, pc + 1)
+					if ch != CP_SLASH {
+						AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
 					}
 				}
 				.Token => {
 					if TokenMatches(inst.tok, ch, true, caseInsensitive) {
-						AddNfaState(insts, next, visited, pc + 1)
+						AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
 					}
 				}
 				_ => {}
 			}
 		}
+		let tmp = curr
 		curr = next
-		ci += 1
+		next = tmp
 	}
 
 	for pc in curr {
@@ -774,7 +844,7 @@ def Pattern {
 
 	pub fun CompileWith(pattern: String, opts: Options) -> Pattern ! String {
 		let src = if opts.normalizeBackslash { NormalizeSlashes(pattern) } else { pattern }
-		let expanded = try ExpandBraces(src, opts.backslashEscape, MaxBraceExpansions())
+		let expanded = try ExpandBraces(src, opts.backslashEscape, MAX_BRACE_EXPANSIONS)
 		let branches: List[CompiledBranch] = []
 
 		for br in expanded {
@@ -795,9 +865,9 @@ def Pattern {
 	pub fun Match(self, text: String) -> Bool {
 		let inp = if self.opts.normalizeBackslash { NormalizeSlashes(text) } else { text }
 		if !self.opts.pathMode {
-			let chars = DecodeCodePoints(inp)
+			let n = inp.Len()
 			for br in self.branches {
-				if MatchTokens(br.textTokens, chars, false, self.opts.caseInsensitive) {
+				if MatchTokensSpan(br.textTokens, inp, 0, n, false, self.opts.caseInsensitive) {
 					return true
 				}
 			}
@@ -805,20 +875,17 @@ def Pattern {
 		}
 
 		var hasSegBranch = false
-		var hasNfaBranch = false
 		for br in self.branches {
-			if br.hasInlineGlobstar {
-				hasNfaBranch = true
-			} else {
+			if !br.hasInlineGlobstar {
 				hasSegBranch = true
+				break
 			}
 		}
 
-		let txtSegs: List[List[U32]] = if hasSegBranch { SplitPathCodePoints(inp) } else { [] }
-		let fullChars: List[U32] = if hasNfaBranch { DecodeCodePoints(inp) } else { [] }
+		let txtSegs: List[SegSpan] = if hasSegBranch { SplitPathSpans(inp) } else { [] }
 
 		for br in self.branches {
-			let ok = if br.hasInlineGlobstar { MatchNfa(br.nfa, fullChars, self.opts.caseInsensitive) } else { MatchSegments(br.segments, txtSegs, self.opts.caseInsensitive) }
+			let ok = if br.hasInlineGlobstar { MatchNfaStr(br.nfa, inp, self.opts.caseInsensitive) } else { MatchSegmentsSpan(br.segments, inp, txtSegs, self.opts.caseInsensitive) }
 			if ok { return true }
 		}
 		false
@@ -899,13 +966,13 @@ pub fun Filter(pattern: String, paths: List[String]) -> List[String] ! String {
 	.Ok(p.Filter(paths))
 }
 
-fun CanDescendBranch(br: CompiledBranch, dirSegs: List[List[U32]], caseInsensitive: Bool) -> Bool {
+fun CanDescendBranch(br: CompiledBranch, relDir: String, dirSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
 	let dLen = dirSegs.Len()
 	if br.firstFlexSeg >= 0 {
 		let limit = if dLen < br.firstFlexSeg { dLen } else { br.firstFlexSeg }
 		var k = 0
 		for k < limit {
-			if !MatchTokens(br.segments[k].tokens, dirSegs[k], true, caseInsensitive) {
+			if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
 				return false
 			}
 			k += 1
@@ -917,7 +984,7 @@ fun CanDescendBranch(br: CompiledBranch, dirSegs: List[List[U32]], caseInsensiti
 	if dLen >= effectiveLen { return false }
 	var k = 0
 	for k < dLen {
-		if !MatchTokens(br.segments[k].tokens, dirSegs[k], true, caseInsensitive) {
+		if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
 			return false
 		}
 		k += 1
@@ -926,9 +993,11 @@ fun CanDescendBranch(br: CompiledBranch, dirSegs: List[List[U32]], caseInsensiti
 }
 
 fun CanDescend(pat: Pattern, relDir: String) -> Bool {
-	let dirSegs = SplitPathCodePoints(relDir)
+	let dirSegs = SplitPathSpans(relDir)
 	for br in pat.branches {
-		if CanDescendBranch(br, dirSegs, pat.opts.caseInsensitive) { return true }
+		if CanDescendBranch(br, relDir, dirSegs, pat.opts.caseInsensitive) {
+			return true
+		}
 	}
 	false
 }
@@ -944,38 +1013,28 @@ fun JoinOsPath(base: String, name: String) -> String {
 
 @When(BuildTarget.HAS_FS)
 fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
-	let plainSegs = SplitPathCodePoints(rel)
-	var slashSegs: List[List[U32]] = []
-	var hasSlashSegs = false
-	var plainChars: List[U32] = []
-	var slashChars: List[U32] = []
-	var hasPlainChars = false
-	var hasSlashChars = false
+	let plainSegs = SplitPathSpans(rel)
+	var slashStr = ""
+	var slashSegs: List[SegSpan] = []
+	var hasSlash = false
 
 	for br in pat.branches {
 		let ok = if br.hasTrailingSlash {
+			if !hasSlash {
+				slashStr = rel + "/"
+				slashSegs = SplitPathSpans(slashStr)
+				hasSlash = true
+			}
 			if br.hasInlineGlobstar {
-				if !hasSlashChars {
-					slashChars = DecodeCodePoints(rel + "/")
-					hasSlashChars = true
-				}
-				MatchNfa(br.nfa, slashChars, pat.opts.caseInsensitive)
+				MatchNfaStr(br.nfa, slashStr, pat.opts.caseInsensitive)
 			} else {
-				if !hasSlashSegs {
-					slashSegs = SplitPathCodePoints(rel + "/")
-					hasSlashSegs = true
-				}
-				MatchSegments(br.segments, slashSegs, pat.opts.caseInsensitive)
+				MatchSegmentsSpan(br.segments, slashStr, slashSegs, pat.opts.caseInsensitive)
 			}
 		} else {
 			if br.hasInlineGlobstar {
-				if !hasPlainChars {
-					plainChars = DecodeCodePoints(rel)
-					hasPlainChars = true
-				}
-				MatchNfa(br.nfa, plainChars, pat.opts.caseInsensitive)
+				MatchNfaStr(br.nfa, rel, pat.opts.caseInsensitive)
 			} else {
-				MatchSegments(br.segments, plainSegs, pat.opts.caseInsensitive)
+				MatchSegmentsSpan(br.segments, rel, plainSegs, pat.opts.caseInsensitive)
 			}
 		}
 		if ok { return true }
@@ -985,7 +1044,7 @@ fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
 
 @When(BuildTarget.HAS_FS)
 fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern, filesOnly: Bool, out: List[String]) {
-	if depth > MaxWalkDepth() { return }
+	if depth > MAX_WALK_DEPTH { return }
 	let entries = match fs.ListEntries(curFsDir) {
 		.Ok(list) => list
 		.Err(_) => return
