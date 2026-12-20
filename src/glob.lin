@@ -933,7 +933,7 @@ fun CanDescend(pat: Pattern, relDir: String) -> Bool {
 	false
 }
 
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 fun JoinOsPath(base: String, name: String) -> String {
 	if base.EndsWith("/") || base.EndsWith("\\") {
 		base + name
@@ -942,7 +942,7 @@ fun JoinOsPath(base: String, name: String) -> String {
 	}
 }
 
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
 	let plainSegs = SplitPathCodePoints(rel)
 	var slashSegs: List[List[U32]] = []
@@ -983,10 +983,13 @@ fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
 	false
 }
 
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern, filesOnly: Bool, out: List[String]) {
 	if depth > MaxWalkDepth() { return }
-	let entries = fs.ListEntries(curFsDir)
+	let entries = match fs.ListEntries(curFsDir) {
+		.Ok(list) => list
+		.Err(_) => return
+	}
 	for name in entries {
 		if name == "" || name == "." || name == ".." { continue }
 		let rel = if relPrefix == "" { name } else { relPrefix + "/" + name }
@@ -1007,7 +1010,7 @@ fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern
 	}
 }
 
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 fun FindInDirInternal(rootDir: String, pattern: String, filesOnly: Bool) -> List[String] ! String {
 	var cleanPat = pattern
 	for cleanPat.StartsWith("./") && cleanPat.Len() > 2 {
@@ -1024,13 +1027,13 @@ fun FindInDirInternal(rootDir: String, pattern: String, filesOnly: Bool) -> List
 }
 
 /// Recursively walks `rootDir` and returns sorted relative `/` paths matching `pattern`.
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 pub fun FindInDir(rootDir: String, pattern: String) -> List[String] ! String {
 	FindInDirInternal(rootDir, pattern, false)
 }
 
 /// Recursively walks `rootDir` and returns sorted relative `/` file paths (excluding directories) matching `pattern`.
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 pub fun FindFilesInDir(rootDir: String, pattern: String) -> List[String] ! String {
 	FindInDirInternal(rootDir, pattern, true)
 }

@@ -277,22 +277,21 @@ fun TestFilterAndCompiledPattern(t: ^testing.Test) {
 	}
 }
 
-@When(BuildTarget.HAS_OS_IO)
+@When(BuildTarget.HAS_FS)
 @Test
 fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let root = t.TempDir() + "/lin_community_glob_suite"
-	t.Assert(fs.EnsureDir(root + "/src/internal"))
-	t.Assert(fs.EnsureDir(root + "/tests/unit"))
-	t.Assert(fs.EnsureDir(root + "/ignored_dir/deep"))
+	t.Assert(fs.EnsureDir(root + "/src/internal").Ok() != .None)
+	t.Assert(fs.EnsureDir(root + "/tests/unit").Ok() != .None)
+	t.Assert(fs.EnsureDir(root + "/ignored_dir/deep").Ok() != .None)
 
-	t.Assert(fs.WriteText(root + "/lin.toml", "[package]\n"))
-	t.Assert(fs.WriteText(root + "/README.md", "# glob\n"))
-	t.Assert(fs.WriteText(root + "/src/glob.lin", "// glob\n"))
-	t.Assert(fs.WriteText(root + "/src/test_glob.lin", "// test\n"))
-	t.Assert(fs.WriteText(root + "/src/internal/test_nfa.lin", "// nfa\n"))
-	t.Assert(fs.WriteText(root + "/tests/unit/smoke.lin", "// smoke\n"))
-	t.Assert(fs.WriteText(root + "/ignored_dir/deep/skip.txt", "skip\n"))
-
+	t.Assert(fs.WriteText(root + "/lin.toml", "[package]\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/README.md", "# glob\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/src/glob.lin", "// glob\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/src/test_glob.lin", "// test\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/src/internal/test_nfa.lin", "// nfa\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/tests/unit/smoke.lin", "// smoke\n").Ok() != .None)
+	t.Assert(fs.WriteText(root + "/ignored_dir/deep/skip.txt", "skip\n").Ok() != .None)
 	let allLin: List[String] = match FindInDir(root, "**/*.lin") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -305,7 +304,6 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	t.Equal(allLin[1], "src/internal/test_nfa.lin")
 	t.Equal(allLin[2], "src/test_glob.lin")
 	t.Equal(allLin[3], "tests/unit/smoke.lin")
-
 	let srcTests: List[String] = match FindInDir(root, "src/**/test_*.lin") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -316,7 +314,6 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	t.Equal(srcTests.Len(), 2)
 	t.Equal(srcTests[0], "src/internal/test_nfa.lin")
 	t.Equal(srcTests[1], "src/test_glob.lin")
-
 	let rootConfigs: List[String] = match FindInDir(root, "./*.{toml,md}") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -327,7 +324,6 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	t.Equal(rootConfigs.Len(), 2)
 	t.Equal(rootConfigs[0], "README.md")
 	t.Equal(rootConfigs[1], "lin.toml")
-
 	let topDirs: List[String] = match FindInDir(root, "*/") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -339,7 +335,6 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	t.Equal(topDirs[0], "ignored_dir")
 	t.Equal(topDirs[1], "src")
 	t.Equal(topDirs[2], "tests")
-
 	let filesOnly: List[String] = match FindFilesInDir(root, "src/**") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -354,9 +349,9 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 
 	// UTF-8 filenames in directory walk
 	let utf8Root = t.TempDir() + "/lin_community_glob_utf8"
-	t.Assert(fs.EnsureDir(utf8Root + "/文档"))
-	t.Assert(fs.WriteText(utf8Root + "/文档/说明_1.md", "# 说明\n"))
-	t.Assert(fs.WriteText(utf8Root + "/文档/草稿.txt", "draft\n"))
+	t.Assert(fs.EnsureDir(utf8Root + "/文档").Ok() != .None)
+	t.Assert(fs.WriteText(utf8Root + "/文档/说明_1.md", "# 说明\n").Ok() != .None)
+	t.Assert(fs.WriteText(utf8Root + "/文档/草稿.txt", "draft\n").Ok() != .None)
 	let utf8Md: List[String] = match FindInDir(utf8Root, "**/*.md") {
 		.Ok(v) => v
 		.Err(e) => {
