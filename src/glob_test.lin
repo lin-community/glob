@@ -368,4 +368,135 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	if let .Ok(_) = FindInDir(root + "/does_not_exist", "*.lin") {
 		t.Fail("expected FindInDir to fail on missing directory")
 	}
+
+	// Hidden files (dotfiles) in directory walk
+	let dotRoot = t.TempDir() + "/lin_community_glob_dotfiles"
+	t.Assert(fs.EnsureDir(dotRoot + "/.hidden").Ok() != .None)
+	t.Assert(fs.WriteText(dotRoot + "/.env", "A=1\n").Ok() != .None)
+	t.Assert(fs.WriteText(dotRoot + "/.hidden/secret.lin", "// hidden\n").Ok() != .None)
+	let dotMatches: List[String] = match FindFilesInDir(dotRoot, "**/.*") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(dotMatches.Len(), 1)
+	t.Equal(dotMatches[0], ".env")
+	let hiddenLin: List[String] = match FindFilesInDir(dotRoot, "**/*.lin") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(hiddenLin.Len(), 1)
+	t.Equal(hiddenLin[0], ".hidden/secret.lin")
+}
+
+@Test
+fun TestEdgeCasesNegatedRangesHiddenFilesAndEmptyPattern(t: ^testing.Test) {
+	// Empty pattern behavior
+	t.Assert(Validate("").Ok() != .None)
+	t.Assert(MustMatch(t, "", ""))
+	t.Assert(!MustMatch(t, "", "/"))
+	t.Assert(!MustMatch(t, "", ".env"))
+	t.Assert(MustMatchText(t, "", ""))
+	t.Assert(!MustMatchText(t, "", "x"))
+	t.Assert(MustMatchFold(t, "", ""))
+	let emptyFiltered: List[String] = match Filter("", ["", "a", ""]) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			[]
+		}
+	}
+	t.Equal(emptyFiltered.Len(), 2)
+
+	// Negated range `[!a-z]` boundaries, uppercase, digits, Unicode, and `/` exclusion
+	t.Assert(!MustMatch(t, "[!a-z]", "a"))
+	t.Assert(!MustMatch(t, "[!a-z]", "m"))
+	t.Assert(!MustMatch(t, "[!a-z]", "z"))
+	t.Assert(MustMatch(t, "[!a-z]", "A"))
+	t.Assert(MustMatch(t, "[!a-z]", "0"))
+	t.Assert(MustMatch(t, "[!a-z]", "_"))
+	t.Assert(MustMatch(t, "[!a-z]", "中"))
+	t.Assert(!MustMatch(t, "[!a-z]", "/"))
+	t.Assert(MustMatchText(t, "[!a-z]", "/"))
+
+	// Hidden files / dotfiles matching
+	t.Assert(MustMatch(t, ".*", ".gitignore"))
+	t.Assert(MustMatch(t, ".*", ".env.local"))
+	t.Assert(!MustMatch(t, ".*", "dir/.env"))
+	t.Assert(MustMatch(t, "**/.*", ".gitignore"))
+	t.Assert(MustMatch(t, "**/.*", "a/b/.env"))
+	t.Assert(MustMatch(t, "**/.git/**", ".git/config"))
+	t.Assert(MustMatch(t, "**/.git/**", "repo/.git/refs/heads/main"))
+
+	// Escapes with backslashEscape disabled vs enabled
+	t.Assert(MustMatch(t, "\\[a-z\\]\\{\\*\\?\\}", "[a-z]{*?}"))
+	let noEsc = match MatchWith("a\\*b", "a\\xyzb", Options{ backslashEscape: false }) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			false
+		}
+	}
+	t.Assert(noEsc)
+
+	// Extra `**` multi-segment combinations
+	t.Assert(MustMatch(t, "**/a/**", "a"))
+	t.Assert(MustMatch(t, "**/a/**", "x/a/y/z"))
+	t.Assert(!MustMatch(t, "**/a/**", "x/ab/y"))
+	t.Assert(MustMatch(t, "a/**/b/**/c", "a/b/c"))
+	t.Assert(MustMatch(t, "a/**/b/**/c", "a/1/2/b/3/c"))
+	t.Assert(!MustMatch(t, "a/**/b/**/c", "a/1/2/c"))
+}
+
+@Bench
+fun BenchGlobPathMatch(b: ^testing.Bench) {
+	let pat = match Pattern.Compile("src/**/internal/*.{lin,toml}") {
+		.Ok(p) => p
+		.Err(_) => return
+	}
+	let sample = "src/pkg/sub/internal/codec.lin"
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(pat.Match(sample)) })
+}
+
+@Bench
+fun BenchGlobExtremeWildcards(b: ^testing.Bench) {
+	let patStar = match Pattern.Compile("a*a*a*a*a*a*a*a*a*a*a*a*b") {
+		.Ok(p) => p
+		.Err(_) => return
+	}
+	let inputStar = "a".Repeat(128)
+	b.Run("star_128", (sb) => {
+		sb.SetBytes(inputStar.Len())
+		sb.Iter(() => { sb.Keep(patStar.Match(inputStar)) })
+	})
+
+	let patSeg = match Pattern.Compile("**/a/**/a/**/a/**/a/**/a/**/a/**/b") {
+
+		.Ok(p) => p
+		.Err(_) => return
+	}
+
+	let inputSeg = "a/".Repeat(48) + "a"
+	b.Run("globstar_48", (sb) => {
+		sb.SetBytes(inputSeg.Len())
+		sb.Iter(() => { sb.Keep(patSeg.Match(inputSeg)) })
+	})
+
+	let patInline = match Pattern.Compile("**a**a**a**a**a**a**b") {
+
+		.Ok(p) => p
+		.Err(_) => return
+	}
+
+	b.Run("inline_nfa_48", (sb) => {
+
+		sb.SetBytes(inputSeg.Len())
+		sb.Iter(() => { sb.Keep(patInline.Match(inputSeg)) })
+	})
 }
