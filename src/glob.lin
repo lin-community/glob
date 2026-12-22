@@ -763,7 +763,10 @@ fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen
 	stack.Clear()
 	stack.Push(startPc)
 	for stack.Len() > 0 {
-		let pc = stack.Pop()
+		let pc = match stack.Pop() {
+			.Some(v) => v
+			.None => break
+		}
 		if pc < 0 || pc >= insts.Len() || seenGen[pc] == gen { continue }
 		seenGen[pc] = gen
 		let inst = insts[pc]
@@ -1053,7 +1056,7 @@ fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern
 		if name == "" || name == "." || name == ".." { continue }
 		let rel = if relPrefix == "" { name } else { relPrefix + "/" + name }
 		let full = JoinOsPath(curFsDir, name)
-		let isDir = fs.IsDirectory(full)
+		let isDir = fs.IsDir(full)
 		if isDir {
 			if !filesOnly && MatchDirEntry(pat, rel) {
 				out.Push(rel)
@@ -1076,7 +1079,7 @@ fun FindInDirInternal(rootDir: String, pattern: String, filesOnly: Bool) -> List
 		cleanPat = cleanPat.Slice(2, cleanPat.Len())
 	}
 	let compiled = try Pattern.Compile(cleanPat)
-	if rootDir == "" || !fs.IsDirectory(rootDir) {
+	if rootDir == "" || !fs.IsDir(rootDir) {
 		return .Err("glob: directory not found: " + rootDir)
 	}
 	var results: List[String] = []
