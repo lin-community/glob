@@ -20,7 +20,7 @@ Pure-Lin, zero-dependency glob pattern matcher for the [Lin](https://github.com/
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.1.0"
+"lin-community/glob" = "0.1.4"
 ```
 
 ```bash
