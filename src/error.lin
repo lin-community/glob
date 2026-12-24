@@ -1,0 +1,64 @@
+// Structured error types for glob pattern compilation, validation, and filesystem matching.
+
+/// Categorized error kinds returned by glob operations.
+pub enum GlobErrorKind {
+	InvalidInput
+	Parse
+	LimitExceeded
+	Io
+}
+
+def GlobErrorKind: Eq, ToString {
+	pub fun Eq(self, other: GlobErrorKind) -> Bool {
+		match self {
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.Parse => match other {
+				.Parse => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Io => match other {
+				.Io => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.Parse => "parse"
+			.LimitExceeded => "limit_exceeded"
+			.Io => "io"
+		}
+	}
+}
+
+/// Structured error returned by glob compilation, validation, and directory matching.
+pub struct GlobError {
+	pub kind: GlobErrorKind
+	pub message: String
+}
+
+def GlobError {
+	/// Creates a new `GlobError` with the given `kind` and human-readable `message`.
+	pub fun New(kind: GlobErrorKind, message: String) -> GlobError {
+		GlobError{ kind: kind; message: message }
+	}
+}
+
+def GlobError: Eq, ToString {
+	pub fun Eq(self, other: GlobError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

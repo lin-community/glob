@@ -1,0 +1,174 @@
+// ASCII/UTF-8 decoding, encoding, case folding, and path segment span helpers.
+
+import std.strings
+
+// ASCII/UTF-8 constants used by pattern compilation and matching.
+const CP_SLASH: U32 = 47 as U32
+const ASCII_UPPER_A: U32 = 65 as U32
+const ASCII_UPPER_Z: U32 = 90 as U32
+const ASCII_LOWER_A: U32 = 97 as U32
+const ASCII_LOWER_Z: U32 = 122 as U32
+const ASCII_CASE_DELTA: U32 = 32 as U32
+const UTF8_ASCII_LIMIT: U8 = 0x80 as U8
+const UTF8_INVALID_BASE: U32 = 0x110000 as U32
+
+struct SegSpan {
+	start: I64
+	end: I64
+}
+
+fun ToAsciiLowerCp(cp: U32) -> U32 {
+	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
+		cp + ASCII_CASE_DELTA
+	} else {
+		cp
+	}
+}
+
+fun ToggleAsciiCaseCp(cp: U32) -> U32 {
+	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
+		cp + ASCII_CASE_DELTA
+	} else if cp >= ASCII_LOWER_A && cp <= ASCII_LOWER_Z {
+		cp - ASCII_CASE_DELTA
+	} else {
+		cp
+	}
+}
+
+fun NormalizeSlashes(s: String) -> String {
+	var hasBackslash = false
+	var i = 0
+	for i < s.Len() {
+		if s.ByteAt(i) == b'\\' {
+			hasBackslash = true
+			break
+		}
+		i += 1
+	}
+	if !hasBackslash { return s }
+	let sb = StringBuilder.New()
+	var j = 0
+	for j < s.Len() {
+		let b = s.ByteAt(j)
+		if b == b'\\' {
+			sb.AppendByte(b'/')
+		} else {
+			sb.AppendByte(b)
+		}
+		j += 1
+	}
+	sb.Build()
+}
+
+fun NextCodePoint(s: String, idx: I64) -> struct(U32, I64) {
+	let n = s.Len()
+	let b0 = s.ByteAt(idx)
+	if b0 < UTF8_ASCII_LIMIT { return .(b0 as U32, 1) }
+	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 && idx + 1 < n {
+		let b1 = s.ByteAt(idx + 1)
+		if b1 >= 0x80 as U8 && b1 <= 0xBF as U8 {
+			let cp = (b0 as U32 & 0x1F as U32) << 6 | b1 as U32 & 0x3F as U32
+			return .(cp, 2)
+		}
+	} else if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 && idx + 2 < n {
+		let b1 = s.ByteAt(idx + 1)
+		let b2 = s.ByteAt(idx + 2)
+		let validB1 = if b0 == 0xE0 as U8 {
+			b1 >= 0xA0 as U8 && b1 <= 0xBF as U8
+		} else if b0 == 0xED as U8 {
+			b1 >= 0x80 as U8 && b1 <= 0x9F as U8
+		} else {
+			b1 >= 0x80 as U8 && b1 <= 0xBF as U8
+		}
+		if validB1 && b2 >= 0x80 as U8 && b2 <= 0xBF as U8 {
+			let cp = (b0 as U32 & 0x0F as U32) << 12 | (b1 as U32 & 0x3F as U32) << 6 | b2 as U32 & 0x3F as U32
+			return .(cp, 3)
+		}
+	} else if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 && idx + 3 < n {
+		let b1 = s.ByteAt(idx + 1)
+		let b2 = s.ByteAt(idx + 2)
+		let b3 = s.ByteAt(idx + 3)
+		let validB1 = if b0 == 0xF0 as U8 {
+			b1 >= 0x90 as U8 && b1 <= 0xBF as U8
+		} else if b0 == 0xF4 as U8 {
+			b1 >= 0x80 as U8 && b1 <= 0x8F as U8
+		} else {
+			b1 >= 0x80 as U8 && b1 <= 0xBF as U8
+		}
+		if validB1 && b2 >= 0x80 as U8 && b2 <= 0xBF as U8 && b3 >= 0x80 as U8 && b3 <= 0xBF as U8 {
+			let cp = (b0 as U32 & 0x07 as U32) << 18 | (b1 as U32 & 0x3F as U32) << 12 | (b2 as U32 & 0x3F as U32) << 6 | b3 as U32 & 0x3F as U32
+			return .(cp, 4)
+		}
+	}
+	.(UTF8_INVALID_BASE + b0 as U32, 1)
+}
+
+fun ReadPatternCodePoint(s: String, idx: I64, allowEscape: Bool, errMsg: String) -> struct(U32, I64) ! GlobError {
+	if allowEscape && s.ByteAt(idx) == b'\\' {
+		if idx + 1 >= s.Len() { return .Err(GlobError.New(.Parse, errMsg)) }
+		let step = NextCodePoint(s, idx + 1)
+		return .Ok(.(step.0, idx + 1 + step.1))
+	}
+	let step = NextCodePoint(s, idx)
+	.Ok(.(step.0, idx + step.1))
+}
+
+fun SplitPathSpans(s: String) -> List[SegSpan] {
+	let segs: List[SegSpan] = []
+	let n = s.Len()
+	var start = 0
+	var i = 0
+	for i < n {
+		if s.ByteAt(i) == b'/' {
+			segs.Push(SegSpan{ start: start; end: i })
+			start = i + 1
+		}
+		i += 1
+	}
+	segs.Push(SegSpan{ start: start; end: n })
+	segs
+}
+
+fun AppendCodePointUtf8(sb: StringBuilder, cp: U32) -> Bool {
+	if cp >= UTF8_INVALID_BASE { return false }
+	if cp < 0x80 as U32 {
+		sb.AppendByte(cp as U8)
+	} else if cp < 0x800 as U32 {
+		sb.AppendByte((0xC0 as U32 | cp >> 6) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	} else if cp < 0x10000 as U32 {
+		sb.AppendByte((0xE0 as U32 | cp >> 12) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 6 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	} else {
+		sb.AppendByte((0xF0 as U32 | cp >> 18) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 12 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp >> 6 & 0x3F as U32) as U8)
+		sb.AppendByte((0x80 as U32 | cp & 0x3F as U32) as U8)
+	}
+	true
+}
+
+fun SpanEqualsLiteral(s: String, span: SegSpan, lit: String, caseInsensitive: Bool) -> Bool {
+	let spanLen = span.end - span.start
+	if spanLen != lit.Len() { return false }
+	var i = 0
+	if !caseInsensitive {
+		for i < spanLen {
+			if s.ByteAt(span.start + i) != lit.ByteAt(i) { return false }
+			i += 1
+		}
+		return true
+	}
+	for i < spanLen {
+		let a = s.ByteAt(span.start + i)
+		let b = lit.ByteAt(i)
+		if a != b {
+			let la = if a >= b'A' && a <= b'Z' { a + 32 as U8 } else { a }
+			let lb = if b >= b'A' && b <= b'Z' { b + 32 as U8 } else { b }
+			if la != lb { return false }
+		}
+		i += 1
+	}
+	true
+}

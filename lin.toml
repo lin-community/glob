@@ -1,6 +1,6 @@
 [package]
 name = "glob"
-version = "0.1.5"
+version = "0.2.0"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin glob pattern matcher supporting *, **, ?, character classes, brace alternation, and filesystem matching."

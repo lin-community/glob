@@ -15,12 +15,13 @@ Pure-Lin, zero-dependency glob pattern matcher for the [Lin](https://github.com/
   - Strict syntax validation via `Validate(pattern)` rejecting unclosed `[...]`, invalid ranges `[z-a]`, unclosed `{...}`, and trailing `\` escapes.
 - **Non-Backtracking Linear/Polynomial Performance**: two-level non-backtracking wildcard engine and Thompson NFA ensure pathological patterns such as `a*a*a*a*a*a*b` and `**/a/**/a/**/b` never suffer exponential blowup.
 - **Batch Filtering & Filesystem Discovery**: pre-compiled `Pattern.Compile`, `Filter(pattern, paths)`, and `FindInDir(rootDir, pattern)` / `FindFilesInDir(rootDir, pattern)` with prefix pruning and sorted relative `/` results.
+- **Structured Error Handling**: all fallible APIs return `! GlobError` with typed `GlobErrorKind` (`InvalidInput`, `Parse`, `LimitExceeded`, `Io`).
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.1.4"
+"lin-community/glob" = "0.2.0"
 ```
 
 ```bash

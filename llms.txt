@@ -15,20 +15,27 @@
 
 ## Module `src`
 Pure-Lin glob pattern matcher supporting `*`, `**`, `?`, character classes, brace alternation, and filesystem matching.
+- `pub enum GlobErrorKind { InvalidInput Parse LimitExceeded Io }` — Categorized error kinds returned by glob operations.
+- `pub fun GlobErrorKind.Eq(self, other: GlobErrorKind) -> Bool`
+- `pub fun GlobErrorKind.ToString(self) -> String`
+- `pub struct GlobError { pub kind: GlobErrorKind pub message: String }` — Structured error returned by glob compilation, validation, and directory matching.
+- `pub fun GlobError.New(kind: GlobErrorKind, message: String) -> GlobError` — Creates a new `GlobError` with the given `kind` and human-readable `message`.
+- `pub fun GlobError.Eq(self, other: GlobError) -> Bool`
+- `pub fun GlobError.ToString(self) -> String`
 - `pub struct Options { pub pathMode: Bool pub caseInsensitive: Bool pub backslashEscape: Bool pub normalizeBackslash: Bool }` — Configuration options for glob pattern compilation and matching.
 - `pub struct Pattern { pub raw: String pub opts: Options /* private fields */ }` — A pre-compiled glob pattern supporting linear/polynomial-time non-backtracking matching.
-- `pub fun Pattern.Compile(pattern: String) -> Result[Pattern,String]` — Compiles `pattern` with standard path globbing options.
-- `pub fun Pattern.CompileWith(pattern: String, opts: Options) -> Result[Pattern,String]` — Compiles `pattern` with custom `Options`.
+- `pub fun Pattern.Compile(pattern: String) -> Result[Pattern,GlobError]` — Compiles `pattern` with standard path globbing options.
+- `pub fun Pattern.CompileWith(pattern: String, opts: Options) -> Result[Pattern,GlobError]` — Compiles `pattern` with custom `Options`.
 - `pub fun Pattern.Match(self, text: String) -> Bool` — Returns `true` if `text` matches this compiled glob pattern.
 - `pub fun Pattern.Filter(self, paths: List[String]) -> List[String]` — Returns a new list containing all items in `paths` that match this compiled pattern.
-- `pub fun Validate(pattern: String) -> Result[Unit,String]` — Validates `pattern` syntax (rejecting unclosed `[...]`, invalid character ranges, unclosed `{...}`, or trailing `\` escapes).
-- `pub fun ValidateWith(pattern: String, opts: Options) -> Result[Unit,String]` — Validates `pattern` syntax under custom `Options`.
-- `pub fun Match(pattern: String, text: String) -> Result[Bool,String]` — Matches `text` against standard path glob `pattern` (`*` and `?` do not match `/`, while `**` matches zero or more path segments).
-- `pub fun MatchText(pattern: String, text: String) -> Result[Bool,String]` — Matches `text` against pure text glob `pattern` (`*` and `?` match any character including `/`).
-- `pub fun MatchFold(pattern: String, path: String) -> Result[Bool,String]` — Matches `path` against `pattern` using ASCII case-insensitive path globbing with `\` normalized to `/`.
-- `pub fun MatchWith(pattern: String, text: String, opts: Options) -> Result[Bool,String]` — Matches `text` against `pattern` using custom `Options`.
+- `pub fun Validate(pattern: String) -> Result[Unit,GlobError]` — Validates `pattern` syntax (rejecting unclosed `[...]`, invalid character ranges, unclosed `{...}`, or trailing `\` escapes).
+- `pub fun ValidateWith(pattern: String, opts: Options) -> Result[Unit,GlobError]` — Validates `pattern` syntax under custom `Options`.
+- `pub fun Match(pattern: String, text: String) -> Result[Bool,GlobError]` — Matches `text` against standard path glob `pattern` (`*` and `?` do not match `/`, while `**` matches zero or more path segments).
+- `pub fun MatchText(pattern: String, text: String) -> Result[Bool,GlobError]` — Matches `text` against pure text glob `pattern` (`*` and `?` match any character including `/`).
+- `pub fun MatchFold(pattern: String, path: String) -> Result[Bool,GlobError]` — Matches `path` against `pattern` using ASCII case-insensitive path globbing with `\` normalized to `/`.
+- `pub fun MatchWith(pattern: String, text: String, opts: Options) -> Result[Bool,GlobError]` — Matches `text` against `pattern` using custom `Options`.
 - `pub fun Escape(literal: String) -> String` — Escapes all glob metacharacters (`*`, `?`, `[`, `]`, `{`, `}`, `\`) in `literal` so it matches literally.
-- `pub fun Filter(pattern: String, paths: List[String]) -> Result[List[String],String]` — Filters `paths`, returning all elements matching standard path glob `pattern` in original order.
-- `pub fun FindInDir(rootDir: String, pattern: String) -> Result[List[String],String]` [HAS_FS] — Recursively walks `rootDir` and returns sorted relative `/` paths matching `pattern`.
-- `pub fun FindFilesInDir(rootDir: String, pattern: String) -> Result[List[String],String]` [HAS_FS] — Recursively walks `rootDir` and returns sorted relative `/` file paths (excluding directories) matching `pattern`.
+- `pub fun Filter(pattern: String, paths: List[String]) -> Result[List[String],GlobError]` — Filters `paths`, returning all elements matching standard path glob `pattern` in original order.
+- `pub fun FindInDir(rootDir: String, pattern: String) -> Result[List[String],GlobError]` [HAS_FS] — Recursively walks `rootDir` and returns sorted relative `/` paths matching `pattern`.
+- `pub fun FindFilesInDir(rootDir: String, pattern: String) -> Result[List[String],GlobError]` [HAS_FS] — Recursively walks `rootDir` and returns sorted relative `/` file paths (excluding directories) matching `pattern`.
 

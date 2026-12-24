@@ -1,0 +1,139 @@
+// Filesystem directory traversal and prefix-pruned glob discovery.
+
+import std.fs
+
+const MAX_WALK_DEPTH: I64 = 64
+
+fun CanDescendBranch(br: CompiledBranch, relDir: String, dirSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
+	let dLen = dirSegs.Len()
+	if br.firstFlexSeg >= 0 {
+		let limit = if dLen < br.firstFlexSeg { dLen } else { br.firstFlexSeg }
+		var k = 0
+		for k < limit {
+			if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
+				return false
+			}
+			k += 1
+		}
+		return true
+	}
+
+	let effectiveLen = if br.hasTrailingSlash { br.segments.Len() - 1 } else { br.segments.Len() }
+	if dLen >= effectiveLen { return false }
+	var k = 0
+	for k < dLen {
+		if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
+			return false
+		}
+		k += 1
+	}
+	true
+}
+
+fun CanDescend(pat: Pattern, relDir: String) -> Bool {
+	let dirSegs = SplitPathSpans(relDir)
+	for br in pat.branches {
+		if CanDescendBranch(br, relDir, dirSegs, pat.opts.caseInsensitive) {
+			return true
+		}
+	}
+	false
+}
+
+@When(BuildTarget.HAS_FS)
+fun JoinOsPath(base: String, name: String) -> String {
+	if base.EndsWith("/") || base.EndsWith("\\") {
+		base + name
+	} else {
+		base + "/" + name
+	}
+}
+
+@When(BuildTarget.HAS_FS)
+fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
+	let plainSegs = SplitPathSpans(rel)
+	var slashStr = ""
+	var slashSegs: List[SegSpan] = []
+	var hasSlash = false
+
+	for br in pat.branches {
+		let ok = if br.hasTrailingSlash {
+			if !hasSlash {
+				slashStr = rel + "/"
+				slashSegs = SplitPathSpans(slashStr)
+				hasSlash = true
+			}
+			if br.hasInlineGlobstar {
+				MatchNfaStr(br.nfa, slashStr, pat.opts.caseInsensitive)
+			} else {
+				MatchSegmentsSpan(br.segments, slashStr, slashSegs, pat.opts.caseInsensitive)
+			}
+		} else {
+			if br.hasInlineGlobstar {
+				MatchNfaStr(br.nfa, rel, pat.opts.caseInsensitive)
+			} else {
+				MatchSegmentsSpan(br.segments, rel, plainSegs, pat.opts.caseInsensitive)
+			}
+		}
+		if ok { return true }
+	}
+	false
+}
+
+@When(BuildTarget.HAS_FS)
+fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern, filesOnly: Bool, out: List[String]) {
+	if depth > MAX_WALK_DEPTH { return }
+	let entries = match fs.ListEntries(curFsDir) {
+		.Ok(list) => list
+		.Err(_) => return
+	}
+	for name in entries {
+		if name == "" || name == "." || name == ".." { continue }
+		let rel = if relPrefix == "" { name } else { relPrefix + "/" + name }
+		let full = JoinOsPath(curFsDir, name)
+		let isDir = fs.IsDir(full)
+		if isDir {
+			if !filesOnly && MatchDirEntry(pat, rel) {
+				out.Push(rel)
+			}
+			if CanDescend(pat, rel) {
+				WalkDirCollect(full, rel, depth + 1, pat, filesOnly, out)
+			}
+		} else {
+			if pat.Match(rel) {
+				out.Push(rel)
+			}
+		}
+	}
+}
+
+@When(BuildTarget.HAS_FS)
+fun FindInDirInternal(rootDir: String, pattern: String, filesOnly: Bool) -> List[String] ! GlobError {
+	var cleanPat = pattern
+	for cleanPat.StartsWith("./") && cleanPat.Len() > 2 {
+		cleanPat = cleanPat.Slice(2, cleanPat.Len())
+	}
+	let compiled = try Pattern.Compile(cleanPat)
+	if rootDir == "" {
+		return .Err(GlobError.New(.InvalidInput, "directory path is empty"))
+	}
+	if !fs.IsDir(rootDir) {
+		return .Err(GlobError.New(.Io, "directory not found: " + rootDir))
+	}
+	var results: List[String] = []
+	WalkDirCollect(rootDir, "", 0, compiled, filesOnly, results)
+	results.Sort()
+	.Ok(results)
+}
+
+/// Recursively walks `rootDir` and returns sorted relative `/` paths matching `pattern`.
+@When(BuildTarget.HAS_FS)
+pub fun FindInDir(rootDir: String, pattern: String) -> List[String] ! GlobError {
+	FindInDirInternal(rootDir, pattern, false)
+}
+
+/// Recursively walks `rootDir` and returns sorted relative `/` file paths (excluding directories) matching `pattern`.
+@When(BuildTarget.HAS_FS)
+pub fun FindFilesInDir(rootDir: String, pattern: String) -> List[String] ! GlobError {
+	FindInDirInternal(rootDir, pattern, true)
+}

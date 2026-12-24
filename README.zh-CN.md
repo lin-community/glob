@@ -15,10 +15,14 @@
   - 通过 `Validate(pattern)` 执行严格语法校验，拒绝未闭合 `[...]`、非法范围 `[z-a]`、未闭合 `{...}` 与末尾悬空 `\` 转义。
 - **非回溯线性/多项式性能**：采用两级非回溯通配引擎与 Thompson NFA，确保 `a*a*a*a*a*a*b` 与 `**/a/**/a/**/b` 等病态模式不会发生指数级回溯爆炸。
 - **批量过滤与文件系统发现**：提供预编译 `Pattern.Compile`、`Filter(pattern, paths)` 以及带前缀剪枝并按 `/` 相对路径排序的 `FindInDir(rootDir, pattern)` / `FindFilesInDir(rootDir, pattern)`。
+- **结构化错误处理**：所有可能失败的 API 均返回 `! GlobError`，并通过 `GlobErrorKind`（`InvalidInput`、`Parse`、`LimitExceeded`、`Io`）精确分类错误原因。
 
 ## 安装
 
-使用 Lin 包管理器添加依赖并拉取：
+```toml
+[dependencies]
+"lin-community/glob" = "0.2.0"
+```
 
 ```bash
 lin add lin-community/glob

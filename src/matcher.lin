@@ -1,0 +1,220 @@
+// Non-backtracking token, segment, and Thompson NFA matching engines.
+
+fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
+	match tok.kind {
+		.Literal(expected) => {
+			if caseInsensitive {
+				ToAsciiLowerCp(ch) == ToAsciiLowerCp(expected)
+			} else {
+				ch == expected
+			}
+		}
+		.AnyOne => {
+			if slashIsSep && ch == CP_SLASH {
+				false
+			} else {
+				true
+			}
+		}
+		.CharClass => {
+			if slashIsSep && ch == CP_SLASH { return false }
+			let alt = if caseInsensitive { ToggleAsciiCaseCp(ch) } else { ch }
+			var matched = false
+			for r in tok.ranges {
+				if ch >= r.lo && ch <= r.hi || alt != ch && alt >= r.lo && alt <= r.hi {
+					matched = true
+					break
+				}
+			}
+			if tok.negated {
+				!matched
+			} else {
+				matched
+			}
+		}
+		.AnySeq => {
+			if slashIsSep && ch == CP_SLASH {
+				false
+			} else {
+				true
+			}
+		}
+		.InlineGlobstar => true
+	}
+}
+
+/// Non-backtracking linear/polynomial-time single-level wildcard matcher directly over UTF-8 byte spans.
+fun MatchTokensSpan(tokens: List[Tok], s: String, start: I64, end: I64, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
+	let m = tokens.Len()
+	var px = 0
+	var tx = start
+	var nextPx = 0
+	var nextTx = start
+	var hasStar = false
+
+	for px < m || tx < end {
+		if px < m {
+			let tok = tokens[px]
+			let isStar = match tok.kind {
+				.AnySeq => true
+				.InlineGlobstar => true
+				_ => false
+			}
+			if isStar {
+				hasStar = true
+				nextPx = px + 1
+				if tx < end {
+					let step = NextCodePoint(s, tx)
+					nextTx = tx + step.1
+				} else {
+					nextTx = end + 1
+				}
+				px += 1
+				continue
+			}
+			if tx < end {
+				let step = NextCodePoint(s, tx)
+				if TokenMatches(tok, step.0, slashIsSep, caseInsensitive) {
+					px += 1
+					tx += step.1
+					continue
+				}
+			}
+		}
+		if hasStar && nextTx <= end {
+			px = nextPx
+			tx = nextTx
+			if nextTx < end {
+				let step = NextCodePoint(s, nextTx)
+				nextTx += step.1
+			} else {
+				nextTx = end + 1
+			}
+			continue
+		}
+		return false
+	}
+	true
+}
+
+fun MatchSegSpan(seg: PathSeg, s: String, span: SegSpan, caseInsensitive: Bool) -> Bool {
+	if seg.isLiteral {
+		return SpanEqualsLiteral(s, span, seg.literal, caseInsensitive)
+	}
+	MatchTokensSpan(seg.tokens, s, span.start, span.end, true, caseInsensitive)
+}
+
+/// Non-backtracking segment-level `**` matcher without exponential blowup.
+fun MatchSegmentsSpan(patSegs: List[PathSeg], s: String, txtSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
+	let pLen = patSegs.Len()
+	let tLen = txtSegs.Len()
+	var px = 0
+	var tx = 0
+	var nextPx = 0
+	var nextTx = 0
+	var hasGlobstar = false
+
+	for px < pLen || tx < tLen {
+		if px < pLen {
+			let seg = patSegs[px]
+			if seg.isGlobstar {
+				hasGlobstar = true
+				nextPx = px + 1
+				nextTx = tx + 1
+				px += 1
+				continue
+			}
+			if tx < tLen && MatchSegSpan(seg, s, txtSegs[tx], caseInsensitive) {
+				px += 1
+				tx += 1
+				continue
+			}
+		}
+		if hasGlobstar && nextTx <= tLen {
+			px = nextPx
+			tx = nextTx
+			nextTx += 1
+			continue
+		}
+		return false
+	}
+	true
+}
+
+fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen: I64, stack: List[I64], startPc: I64) {
+	stack.Clear()
+	stack.Push(startPc)
+	for stack.Len() > 0 {
+		let pc = match stack.Pop() {
+			.Some(v) => v
+			.None => return
+		}
+		if pc < 0 || pc >= insts.Len() || seenGen[pc] == gen { continue }
+		seenGen[pc] = gen
+		let inst = insts[pc]
+		match inst.op {
+			.Jump => stack.Push(inst.t1)
+			.Split => {
+				stack.Push(inst.t2)
+				stack.Push(inst.t1)
+			}
+			_ => states.Push(pc)
+		}
+	}
+}
+
+fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool {
+	let numStates = insts.Len()
+	if numStates == 0 { return false }
+
+	var curr: List[I64] = []
+	var next: List[I64] = []
+	let stack: List[I64] = []
+	let seenGen: List[I64] = []
+	var vi = 0
+	for vi < numStates {
+		seenGen.Push(0)
+		vi += 1
+	}
+
+	var gen: I64 = 1
+	AddNfaState(insts, curr, seenGen, gen, stack, 0)
+
+	let n = s.Len()
+	var idx = 0
+	for idx < n {
+		if curr.Len() == 0 { return false }
+		let step = NextCodePoint(s, idx)
+		let ch = step.0
+		idx += step.1
+		next.Clear()
+		gen += 1
+		for pc in curr {
+			let inst = insts[pc]
+			match inst.op {
+				.AnyChar => AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
+				.AnyNonSlash => {
+					if ch != CP_SLASH {
+						AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
+					}
+				}
+				.Token => {
+					if TokenMatches(inst.tok, ch, true, caseInsensitive) {
+						AddNfaState(insts, next, seenGen, gen, stack, pc + 1)
+					}
+				}
+				_ => {}
+			}
+		}
+		let tmp = curr
+		curr = next
+		next = tmp
+	}
+
+	for pc in curr {
+		if let .Match = insts[pc].op {
+			return true
+		}
+	}
+	false
+}

@@ -8,7 +8,7 @@ fun MustMatch(t: ^testing.Test, pattern: String, text: String) -> Bool {
 	match Match(pattern, text) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected Match error for '" + pattern + "': " + e)
+			t.Fail("unexpected Match error for '" + pattern + "': " + e.ToString())
 			false
 		}
 	}
@@ -18,7 +18,7 @@ fun MustMatchText(t: ^testing.Test, pattern: String, text: String) -> Bool {
 	match MatchText(pattern, text) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected MatchText error for '" + pattern + "': " + e)
+			t.Fail("unexpected MatchText error for '" + pattern + "': " + e.ToString())
 			false
 		}
 	}
@@ -28,7 +28,7 @@ fun MustMatchFold(t: ^testing.Test, pattern: String, path: String) -> Bool {
 	match MatchFold(pattern, path) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected MatchFold error for '" + pattern + "': " + e)
+			t.Fail("unexpected MatchFold error for '" + pattern + "': " + e.ToString())
 			false
 		}
 	}
@@ -215,14 +215,14 @@ fun TestMatchTextAndMatchFold(t: ^testing.Test) {
 
 	// ValidateWith when backslashEscape is disabled allows trailing `\`
 	if let .Err(e) = ValidateWith("SRC\\", Options{ backslashEscape: false; normalizeBackslash: true }) {
-		t.Fail("expected trailing backslash to be valid when escaping is disabled: " + e)
+		t.Fail("expected trailing backslash to be valid when escaping is disabled: " + e.ToString())
 	}
 }
 
 @Test
 fun TestValidateMalformedPatterns(t: ^testing.Test) {
 	if let .Err(e) = Validate("src/**/*.{lin,toml}") {
-		t.Fail("valid pattern failed Validate: " + e)
+		t.Fail("valid pattern failed Validate: " + e.ToString())
 	}
 
 	let badPatterns = ["[abc", "[]", "[!]", "[^]", "[a-", "[z-a]", "{a,b", "{a,{b,c}", "trailing\\", "[abc\\", "{ok,[unclosed}", "{ok,[z-a]}", "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"]
@@ -233,6 +233,29 @@ fun TestValidateMalformedPatterns(t: ^testing.Test) {
 		if let .Ok(_) = Match(pat, "anything") {
 			t.Fail("expected Match to reject malformed pattern: " + pat)
 		}
+	}
+
+	// Verify structured GlobError / GlobErrorKind Eq, ToString, and error classification
+	let e1 = GlobError.New(.Parse, "unclosed '[' in pattern")
+	let e2 = GlobError.New(.Parse, "unclosed '[' in pattern")
+	let e3 = GlobError.New(.LimitExceeded, "brace expansion limit exceeded")
+	t.Assert(e1 == e2)
+	t.Assert(e1 != e3)
+	t.Assert(e1.kind == .Parse)
+	t.Assert(e1.kind != .Io)
+	t.Equal(e1.kind.ToString(), "parse")
+	t.Equal(e1.ToString(), "parse: unclosed '[' in pattern")
+	t.Equal(GlobErrorKind.InvalidInput.ToString(), "invalid_input")
+	t.Equal(GlobErrorKind.LimitExceeded.ToString(), "limit_exceeded")
+	t.Equal(GlobErrorKind.Io.ToString(), "io")
+
+	match Pattern.Compile("[unclosed") {
+		.Ok(_) => t.Fail("expected Parse error")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.Parse)
+	}
+	match Pattern.Compile("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}") {
+		.Ok(_) => t.Fail("expected LimitExceeded error")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.LimitExceeded)
 	}
 }
 
@@ -263,7 +286,7 @@ fun TestFilterAndCompiledPattern(t: ^testing.Test) {
 	let matched: List[String] = match Filter("src/**/*.lin", paths) {
 		.Ok(list) => list
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -295,7 +318,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let allLin: List[String] = match FindInDir(root, "**/*.lin") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -307,7 +330,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let srcTests: List[String] = match FindInDir(root, "src/**/test_*.lin") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -317,7 +340,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let rootConfigs: List[String] = match FindInDir(root, "./*.{toml,md}") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -327,7 +350,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let topDirs: List[String] = match FindInDir(root, "*/") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -338,7 +361,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let filesOnly: List[String] = match FindFilesInDir(root, "src/**") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -355,7 +378,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let utf8Md: List[String] = match FindInDir(utf8Root, "**/*.md") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -365,8 +388,13 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	if let .Ok(_) = FindInDir(root, "[bad") {
 		t.Fail("expected FindInDir to fail on invalid pattern")
 	}
-	if let .Ok(_) = FindInDir(root + "/does_not_exist", "*.lin") {
-		t.Fail("expected FindInDir to fail on missing directory")
+	match FindInDir("", "*.lin") {
+		.Ok(_) => t.Fail("expected FindInDir to fail on empty directory path")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.InvalidInput)
+	}
+	match FindInDir(root + "/does_not_exist", "*.lin") {
+		.Ok(_) => t.Fail("expected FindInDir to fail on missing directory")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.Io)
 	}
 
 	// Hidden files (dotfiles) in directory walk
@@ -377,7 +405,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let dotMatches: List[String] = match FindFilesInDir(dotRoot, "**/.*") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -386,7 +414,7 @@ fun TestFindInDirWithTempDir(t: ^testing.Test) {
 	let hiddenLin: List[String] = match FindFilesInDir(dotRoot, "**/*.lin") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -407,7 +435,7 @@ fun TestEdgeCasesNegatedRangesHiddenFilesAndEmptyPattern(t: ^testing.Test) {
 	let emptyFiltered: List[String] = match Filter("", ["", "a", ""]) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			[]
 		}
 	}
@@ -438,7 +466,7 @@ fun TestEdgeCasesNegatedRangesHiddenFilesAndEmptyPattern(t: ^testing.Test) {
 	let noEsc = match MatchWith("a\\*b", "a\\xyzb", Options{ backslashEscape: false }) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			false
 		}
 	}
