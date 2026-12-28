@@ -15,6 +15,7 @@ struct SegSpan {
 	end: I64
 }
 
+@NoGC
 fun ToAsciiLowerCp(cp: U32) -> U32 {
 	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
 		cp + ASCII_CASE_DELTA
@@ -23,6 +24,7 @@ fun ToAsciiLowerCp(cp: U32) -> U32 {
 	}
 }
 
+@NoGC
 fun ToggleAsciiCaseCp(cp: U32) -> U32 {
 	if cp >= ASCII_UPPER_A && cp <= ASCII_UPPER_Z {
 		cp + ASCII_CASE_DELTA

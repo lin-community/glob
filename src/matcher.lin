@@ -1,5 +1,6 @@
 // Non-backtracking token, segment, and Thompson NFA matching engines.
 
+@NoGC
 fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
 	match tok.kind {
 		.Literal(expected) => {
