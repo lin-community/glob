@@ -1,7 +1,5 @@
 // Glob pattern parsing, brace expansion, tokenization, and NFA construction.
 
-import std.strings
-
 const MAX_BRACE_EXPANSIONS: I64 = 1024
 
 struct CharRange {
@@ -63,7 +61,9 @@ fun SkipCharClass(s: String, openIdx: I64, allowEscape: Bool) -> I64 ! GlobError
 	var first = true
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b == b']' && !first { return .Ok(i + 1) }
+		if b == b']' && !first {
+			return .Ok(i + 1)
+		}
 		first = false
 		let step = try ReadPatternCodePoint(s, i, allowEscape, "trailing backslash escape in character class")
 		i = step.1
@@ -133,7 +133,9 @@ fun ExpandBraces(s: String, allowEscape: Bool, maxExpansions: I64) -> List[Strin
 		}
 	}
 
-	if braceStart < 0 { return .Ok([s]) }
+	if braceStart < 0 {
+		return .Ok([s])
+	}
 
 	let items: List[String] = []
 	var depth = 1
@@ -370,7 +372,11 @@ fun CompilePathBranch(s: String, allowEscape: Bool) -> CompiledBranch ! GlobErro
 				stars += 1
 				i += 1
 			}
-			let starTok = if stars >= 2 { Tok{ kind: .InlineGlobstar } } else { Tok{ kind: .AnySeq } }
+			let starTok = if stars >= 2 {
+				Tok{ kind: .InlineGlobstar }
+			} else {
+				Tok{ kind: .AnySeq }
+			}
 			if curTokens.Len() > 0 {
 				let lastIdx = curTokens.Len() - 1
 				match curTokens[lastIdx].kind {
@@ -427,7 +433,11 @@ fun CompilePathBranch(s: String, allowEscape: Bool) -> CompiledBranch ! GlobErro
 	}
 
 	let hasTrailingSlash = segs.Len() >= 2 && !segs[segs.Len() - 1].isGlobstar && segs[segs.Len() - 1].tokens.Len() == 0
-	let nfa: List[NfaInst] = if hasInlineGlobstar { BuildPathNfa(segs) } else { [] }
+	let nfa: List[NfaInst] = if hasInlineGlobstar {
+		BuildPathNfa(segs)
+	} else {
+		[]
+	}
 	.Ok(CompiledBranch{
 		segments: segs
 		hasInlineGlobstar: hasInlineGlobstar

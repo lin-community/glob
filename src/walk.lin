@@ -7,7 +7,11 @@ const MAX_WALK_DEPTH: I64 = 64
 fun CanDescendBranch(br: CompiledBranch, relDir: String, dirSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
 	let dLen = dirSegs.Len()
 	if br.firstFlexSeg >= 0 {
-		let limit = if dLen < br.firstFlexSeg { dLen } else { br.firstFlexSeg }
+		let limit = if dLen < br.firstFlexSeg {
+			dLen
+		} else {
+			br.firstFlexSeg
+		}
 		var k = 0
 		for k < limit {
 			if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
@@ -18,8 +22,14 @@ fun CanDescendBranch(br: CompiledBranch, relDir: String, dirSegs: List[SegSpan],
 		return true
 	}
 
-	let effectiveLen = if br.hasTrailingSlash { br.segments.Len() - 1 } else { br.segments.Len() }
-	if dLen >= effectiveLen { return false }
+	let effectiveLen = if br.hasTrailingSlash {
+		br.segments.Len() - 1
+	} else {
+		br.segments.Len()
+	}
+	if dLen >= effectiveLen {
+		return false
+	}
 	var k = 0
 	for k < dLen {
 		if !MatchSegSpan(br.segments[k], relDir, dirSegs[k], caseInsensitive) {
@@ -75,21 +85,31 @@ fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
 				MatchSegmentsSpan(br.segments, rel, plainSegs, pat.opts.caseInsensitive)
 			}
 		}
-		if ok { return true }
+		if ok {
+			return true
+		}
 	}
 	false
 }
 
 @When(BuildTarget.HAS_FS)
 fun WalkDirCollect(curFsDir: String, relPrefix: String, depth: I64, pat: Pattern, filesOnly: Bool, out: List[String]) {
-	if depth > MAX_WALK_DEPTH { return }
+	if depth > MAX_WALK_DEPTH {
+		return
+	}
 	let entries = match fs.ListEntries(curFsDir) {
 		.Ok(list) => list
 		.Err(_) => return
 	}
 	for name in entries {
-		if name == "" || name == "." || name == ".." { continue }
-		let rel = if relPrefix == "" { name } else { relPrefix + "/" + name }
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		let rel = if relPrefix == "" {
+			name
+		} else {
+			relPrefix + "/" + name
+		}
 		let full = JoinOsPath(curFsDir, name)
 		let isDir = fs.IsDir(full)
 		if isDir {
@@ -120,7 +140,7 @@ fun FindInDirInternal(rootDir: String, pattern: String, filesOnly: Bool) -> List
 	if !fs.IsDir(rootDir) {
 		return .Err(GlobError.New(.Io, "directory not found: " + rootDir))
 	}
-	var results: List[String] = []
+	let results: List[String] = []
 	WalkDirCollect(rootDir, "", 0, compiled, filesOnly, results)
 	results.Sort()
 	.Ok(results)

@@ -1,7 +1,5 @@
 //! Pure-Lin glob pattern matcher supporting `*`, `**`, `?`, character classes, brace alternation, and filesystem matching.
 
-import std.strings
-
 /// Configuration options for glob pattern compilation and matching.
 pub struct Options {
 	pub pathMode: Bool = true
@@ -25,7 +23,11 @@ def Pattern {
 
 	/// Compiles `pattern` with custom `Options`.
 	pub fun CompileWith(pattern: String, opts: Options) -> Pattern ! GlobError {
-		let src = if opts.normalizeBackslash { NormalizeSlashes(pattern) } else { pattern }
+		let src = if opts.normalizeBackslash {
+			NormalizeSlashes(pattern)
+		} else {
+			pattern
+		}
 		let expanded = try ExpandBraces(src, opts.backslashEscape, MAX_BRACE_EXPANSIONS)
 		let branches: List[CompiledBranch] = []
 
@@ -44,7 +46,11 @@ def Pattern {
 
 	/// Returns `true` if `text` matches this compiled glob pattern.
 	pub fun Match(self, text: String) -> Bool {
-		let inp = if self.opts.normalizeBackslash { NormalizeSlashes(text) } else { text }
+		let inp = if self.opts.normalizeBackslash {
+			NormalizeSlashes(text)
+		} else {
+			text
+		}
 		if !self.opts.pathMode {
 			let n = inp.Len()
 			for br in self.branches {
@@ -63,11 +69,21 @@ def Pattern {
 			}
 		}
 
-		let txtSegs: List[SegSpan] = if hasSegBranch { SplitPathSpans(inp) } else { [] }
+		let txtSegs: List[SegSpan] = if hasSegBranch {
+			SplitPathSpans(inp)
+		} else {
+			[]
+		}
 
 		for br in self.branches {
-			let ok = if br.hasInlineGlobstar { MatchNfaStr(br.nfa, inp, self.opts.caseInsensitive) } else { MatchSegmentsSpan(br.segments, inp, txtSegs, self.opts.caseInsensitive) }
-			if ok { return true }
+			let ok = if br.hasInlineGlobstar {
+				MatchNfaStr(br.nfa, inp, self.opts.caseInsensitive)
+			} else {
+				MatchSegmentsSpan(br.segments, inp, txtSegs, self.opts.caseInsensitive)
+			}
+			if ok {
+				return true
+			}
 		}
 		false
 	}

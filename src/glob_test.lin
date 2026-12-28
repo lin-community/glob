@@ -60,8 +60,8 @@ fun TestBasicWildcardsAndEscapes(t: ^testing.Test) {
 	t.Assert(!MustMatch(t, "file\\*.txt", "file123.txt"))
 	t.Assert(MustMatch(t, "file\\?.txt", "file?.txt"))
 	t.Assert(!MustMatch(t, "file\\?.txt", "fileA.txt"))
-	t.Assert(MustMatch(t, "a\\[0\\]\\{x\\}.lin", "a[0]{x}.lin"))
-	t.Assert(MustMatch(t, "a\\\\b", "a\\b"))
+	t.Assert(MustMatch(t, #"a\[0\]\{x\}.lin"#, "a[0]{x}.lin"))
+	t.Assert(MustMatch(t, #"a\\b"#, "a\\b"))
 	t.Assert(MustMatch(t, "a\\/b", "a/b"))
 
 	let special = "report_[2026]*?{draft}\\v1.txt"
@@ -115,8 +115,8 @@ fun TestGlobstarPathSegments(t: ^testing.Test) {
 	t.Assert(MustMatch(t, "**.lin", "a/b/main.lin"))
 	t.Assert(MustMatch(t, "src/**/foo**.lin", "src/foo.lin"))
 	t.Assert(MustMatch(t, "src/**/foo**.lin", "src/a/foo_bar/baz.lin"))
-	t.Assert(MustMatch(t, "\\*\\*", "**"))
-	t.Assert(!MustMatch(t, "\\*\\*", "a/b"))
+	t.Assert(MustMatch(t, #"\*\*"#, "**"))
+	t.Assert(!MustMatch(t, #"\*\*"#, "a/b"))
 }
 
 @Test
@@ -153,7 +153,7 @@ fun TestCharacterClassesAndBoundaries(t: ^testing.Test) {
 	t.Assert(MustMatch(t, "[a\\-z]", "-"))
 	t.Assert(!MustMatch(t, "[a\\-z]", "m"))
 	t.Assert(MustMatch(t, "[\\]]", "]"))
-	t.Assert(MustMatch(t, "[\\\\]", "\\"))
+	t.Assert(MustMatch(t, #"[\\]"#, "\\"))
 
 	// Unicode character class
 	t.Assert(MustMatch(t, "[中英🍄].txt", "🍄.txt"))
@@ -192,7 +192,7 @@ fun TestBraceAlternation(t: ^testing.Test) {
 	t.Assert(MustMatch(t, "[{,}]", "}"))
 	t.Assert(MustMatch(t, "{[a,b],c}", ","))
 	t.Assert(MustMatch(t, "{[a,b],c}", "c"))
-	t.Assert(MustMatch(t, "\\{a,b\\}", "{a,b}"))
+	t.Assert(MustMatch(t, #"\{a,b\}"#, "{a,b}"))
 	t.Assert(MustMatch(t, "{a\\,b,c}", "a,b"))
 }
 
@@ -206,12 +206,12 @@ fun TestMatchTextAndMatchFold(t: ^testing.Test) {
 	t.Assert(!MustMatchText(t, "*WARN*", "2026/12/18 [INFO] ok"))
 
 	// MatchFold: ASCII case-insensitive + `\` normalized to `/`
-	t.Assert(MustMatchFold(t, "src/**/*.lin", "SRC\\App\\MAIN.LIN"))
-	t.Assert(MustMatchFold(t, "SRC\\**\\*.{LIN,TOML}", "src/pkg/Lin.Toml"))
+	t.Assert(MustMatchFold(t, "src/**/*.lin", #"SRC\App\MAIN.LIN"#))
+	t.Assert(MustMatchFold(t, #"SRC\**\*.{LIN,TOML}"#, "src/pkg/Lin.Toml"))
 	t.Assert(MustMatchFold(t, "[a-f]*.lin", "Config.LIN"))
 	t.Assert(MustMatchFold(t, "[A-F]*.lin", "config.lin"))
 	t.Assert(!MustMatchFold(t, "[!a-f]*.lin", "Config.LIN"))
-	t.Assert(!MustMatchFold(t, "src/*.lin", "SRC\\sub\\MAIN.LIN"))
+	t.Assert(!MustMatchFold(t, "src/*.lin", #"SRC\sub\MAIN.LIN"#))
 
 	// ValidateWith when backslashEscape is disabled allows trailing `\`
 	if let .Err(e) = ValidateWith("SRC\\", Options{ backslashEscape: false; normalizeBackslash: true }) {
@@ -225,7 +225,21 @@ fun TestValidateMalformedPatterns(t: ^testing.Test) {
 		t.Fail("valid pattern failed Validate: " + e.ToString())
 	}
 
-	let badPatterns = ["[abc", "[]", "[!]", "[^]", "[a-", "[z-a]", "{a,b", "{a,{b,c}", "trailing\\", "[abc\\", "{ok,[unclosed}", "{ok,[z-a]}", "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"]
+	let badPatterns = [
+		"[abc",
+		"[]",
+		"[!]",
+		"[^]",
+		"[a-",
+		"[z-a]",
+		"{a,b",
+		"{a,{b,c}",
+		"trailing\\",
+		"[abc\\",
+		"{ok,[unclosed}",
+		"{ok,[z-a]}",
+		"{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+	]
 	for pat in badPatterns {
 		if let .Ok(_) = Validate(pat) {
 			t.Fail("expected Validate to reject malformed pattern: " + pat)
@@ -282,7 +296,10 @@ fun TestNonExponentialPathologicalPatterns(t: ^testing.Test) {
 
 @Test
 fun TestFilterAndCompiledPattern(t: ^testing.Test) {
-	let paths = ["README.md", "lin.toml", "src/glob.lin", "src/glob_test.lin", "src/internal/nfa.lin", "docs/guide.md", "target/app.exe"]
+	let paths = [
+		"README.md", "lin.toml", "src/glob.lin", "src/glob_test.lin", "src/internal/nfa.lin",
+		"docs/guide.md", "target/app.exe",
+	]
 	let matched: List[String] = match Filter("src/**/*.lin", paths) {
 		.Ok(list) => list
 		.Err(e) => {
@@ -462,7 +479,7 @@ fun TestEdgeCasesNegatedRangesHiddenFilesAndEmptyPattern(t: ^testing.Test) {
 	t.Assert(MustMatch(t, "**/.git/**", "repo/.git/refs/heads/main"))
 
 	// Escapes with backslashEscape disabled vs enabled
-	t.Assert(MustMatch(t, "\\[a-z\\]\\{\\*\\?\\}", "[a-z]{*?}"))
+	t.Assert(MustMatch(t, #"\[a-z\]\{\*\?\}"#, "[a-z]{*?}"))
 	let noEsc = match MatchWith("a\\*b", "a\\xyzb", Options{ backslashEscape: false }) {
 		.Ok(v) => v
 		.Err(e) => {
@@ -489,7 +506,7 @@ fun BenchGlobPathMatch(b: ^testing.Bench) {
 	}
 	let sample = "src/pkg/sub/internal/codec.lin"
 	b.SetBytes(sample.Len())
-	b.Iter(() => { b.Keep(pat.Match(sample)) })
+	b.Iter { => b.Keep(pat.Match(sample)) }
 }
 
 @Bench
@@ -499,10 +516,10 @@ fun BenchGlobExtremeWildcards(b: ^testing.Bench) {
 		.Err(_) => return
 	}
 	let inputStar = "a".Repeat(128)
-	b.Run("star_128", (sb) => {
+	b.Run("star_128") { sb =>
 		sb.SetBytes(inputStar.Len())
-		sb.Iter(() => { sb.Keep(patStar.Match(inputStar)) })
-	})
+		sb.Iter { => sb.Keep(patStar.Match(inputStar)) }
+	}
 
 	let patSeg = match Pattern.Compile("**/a/**/a/**/a/**/a/**/a/**/a/**/b") {
 		.Ok(p) => p
@@ -510,18 +527,18 @@ fun BenchGlobExtremeWildcards(b: ^testing.Bench) {
 	}
 
 	let inputSeg = "a/".Repeat(48) + "a"
-	b.Run("globstar_48", (sb) => {
+	b.Run("globstar_48") { sb =>
 		sb.SetBytes(inputSeg.Len())
-		sb.Iter(() => { sb.Keep(patSeg.Match(inputSeg)) })
-	})
+		sb.Iter { => sb.Keep(patSeg.Match(inputSeg)) }
+	}
 
 	let patInline = match Pattern.Compile("**a**a**a**a**a**a**b") {
 		.Ok(p) => p
 		.Err(_) => return
 	}
 
-	b.Run("inline_nfa_48", (sb) => {
+	b.Run("inline_nfa_48") { sb =>
 		sb.SetBytes(inputSeg.Len())
-		sb.Iter(() => { sb.Keep(patInline.Match(inputSeg)) })
-	})
+		sb.Iter { => sb.Keep(patInline.Match(inputSeg)) }
+	}
 }

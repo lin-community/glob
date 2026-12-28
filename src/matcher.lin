@@ -17,20 +17,22 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 			}
 		}
 		.CharClass => {
-			if slashIsSep && ch == CP_SLASH { return false }
-			let alt = if caseInsensitive { ToggleAsciiCaseCp(ch) } else { ch }
+			if slashIsSep && ch == CP_SLASH {
+				return false
+			}
+			let alt = if caseInsensitive {
+				ToggleAsciiCaseCp(ch)
+			} else {
+				ch
+			}
 			var matched = false
 			for r in tok.ranges {
-				if ch >= r.lo && ch <= r.hi || alt != ch && alt >= r.lo && alt <= r.hi {
+				if (ch >= r.lo && ch <= r.hi) || (alt != ch && alt >= r.lo && alt <= r.hi) {
 					matched = true
 					break
 				}
 			}
-			if tok.negated {
-				!matched
-			} else {
-				matched
-			}
+			if tok.negated { !matched } else { matched }
 		}
 		.AnySeq => {
 			if slashIsSep && ch == CP_SLASH {
@@ -44,7 +46,14 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 }
 
 /// Non-backtracking linear/polynomial-time single-level wildcard matcher directly over UTF-8 byte spans.
-fun MatchTokensSpan(tokens: List[Tok], s: String, start: I64, end: I64, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
+fun MatchTokensSpan(
+	tokens: List[Tok],
+	s: String,
+	start: I64,
+	end: I64,
+	slashIsSep: Bool,
+	caseInsensitive: Bool,
+) -> Bool {
 	let m = tokens.Len()
 	var px = 0
 	var tx = start
@@ -149,7 +158,9 @@ fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen
 			.Some(v) => v
 			.None => return
 		}
-		if pc < 0 || pc >= insts.Len() || seenGen[pc] == gen { continue }
+		if pc < 0 || pc >= insts.Len() || seenGen[pc] == gen {
+			continue
+		}
 		seenGen[pc] = gen
 		let inst = insts[pc]
 		match inst.op {
@@ -165,7 +176,9 @@ fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen
 
 fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool {
 	let numStates = insts.Len()
-	if numStates == 0 { return false }
+	if numStates == 0 {
+		return false
+	}
 
 	var curr: List[I64] = []
 	var next: List[I64] = []
@@ -183,7 +196,9 @@ fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool 
 	let n = s.Len()
 	var idx = 0
 	for idx < n {
-		if curr.Len() == 0 { return false }
+		if curr.Len() == 0 {
+			return false
+		}
 		let step = NextCodePoint(s, idx)
 		let ch = step.0
 		idx += step.1
