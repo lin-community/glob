@@ -117,6 +117,11 @@ fun MatchSegSpan(seg: PathSeg, s: String, span: SegSpan, caseInsensitive: Bool) 
 /// Non-backtracking segment-level `**` matcher without exponential blowup.
 fun MatchSegmentsSpan(patSegs: List[PathSeg], s: String, txtSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
 	let pLen = patSegs.Len()
+	// A pattern with a leading `/` (leading empty literal segment followed by more segments)
+	// cannot match an empty string (which contains no `/`).
+	if pLen >= 2 && !patSegs[0].isGlobstar && patSegs[0].isLiteral && patSegs[0].literal == "" && s.Len() == 0 {
+		return false
+	}
 	let tLen = txtSegs.Len()
 	var px = 0
 	var tx = 0

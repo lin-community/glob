@@ -1,6 +1,7 @@
 // Glob pattern parsing, brace expansion, tokenization, and NFA construction.
 
 const MAX_BRACE_EXPANSIONS: I64 = 1024
+const MAX_BRACE_DEPTH: I64 = 64
 
 struct CharRange {
 	lo: U32
@@ -112,6 +113,13 @@ fun ParseCharClass(s: String, openIdx: I64, allowEscape: Bool) -> struct(Tok, I6
 }
 
 fun ExpandBraces(s: String, allowEscape: Bool, maxExpansions: I64) -> List[String] ! GlobError {
+	ExpandBracesDepth(s, allowEscape, maxExpansions, 0)
+}
+
+fun ExpandBracesDepth(s: String, allowEscape: Bool, maxExpansions: I64, recDepth: I64) -> List[String] ! GlobError {
+	if recDepth > MAX_BRACE_DEPTH {
+		return .Err(GlobError.New(.LimitExceeded, "brace expansion nesting depth limit exceeded"))
+	}
 	var braceStart: I64 = -1
 	var i = 0
 	for i < s.Len() {
@@ -155,6 +163,9 @@ fun ExpandBraces(s: String, allowEscape: Bool, maxExpansions: I64) -> List[Strin
 			j = try SkipCharClass(s, j, allowEscape)
 		} else if b == b'{' {
 			depth += 1
+			if recDepth + depth > MAX_BRACE_DEPTH {
+				return .Err(GlobError.New(.LimitExceeded, "brace expansion nesting depth limit exceeded"))
+			}
 			j += 1
 		} else if b == b'}' {
 			depth -= 1
@@ -180,11 +191,11 @@ fun ExpandBraces(s: String, allowEscape: Bool, maxExpansions: I64) -> List[Strin
 
 	let prefix = s.Slice(0, braceStart)
 	let suffix = s.Slice(braceEnd + 1, s.Len())
-	let suffixSubs = try ExpandBraces(suffix, allowEscape, maxExpansions)
+	let suffixSubs = try ExpandBracesDepth(suffix, allowEscape, maxExpansions, recDepth + 1)
 	let out: List[String] = []
 
 	for item in items {
-		let itemSubs = try ExpandBraces(item, allowEscape, maxExpansions)
+		let itemSubs = try ExpandBracesDepth(item, allowEscape, maxExpansions, recDepth + 1)
 		for isub in itemSubs {
 			for ssub in suffixSubs {
 				if out.Len() >= maxExpansions {

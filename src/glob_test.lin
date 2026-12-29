@@ -3,6 +3,7 @@
 import std.fs
 import std.strings
 import std.testing
+import std.time
 
 fun MustMatch(t: ^testing.Test, pattern: String, text: String) -> Bool {
 	match Match(pattern, text) {
@@ -496,6 +497,97 @@ fun TestEdgeCasesNegatedRangesHiddenFilesAndEmptyPattern(t: ^testing.Test) {
 	t.Assert(MustMatch(t, "a/**/b/**/c", "a/b/c"))
 	t.Assert(MustMatch(t, "a/**/b/**/c", "a/1/2/b/3/c"))
 	t.Assert(!MustMatch(t, "a/**/b/**/c", "a/1/2/c"))
+	// Leading slash pattern must not match empty string
+	t.Assert(!MustMatch(t, "/**", ""))
+	t.Assert(MustMatch(t, "/**", "/"))
+	t.Assert(MustMatch(t, "/**", "/a/b/c"))
+}
+
+@Test
+fun TestReDoSLinearTimeAndBraceDoSCaps(t: ^testing.Test) {
+	// Classic ReDoS patterns must finish in milliseconds, never exponential hang.
+	let longA = "a".Repeat(200)
+	let t0 = time.Instant.Now()
+	t.Assert(!MustMatch(t, "*a*a*a*a*a*a*a*b", longA))
+	t.Assert(MustMatch(t, "*a*a*a*a*a*a*a*b", longA + "b"))
+	let elapsed1 = time.Instant.Now().DurationSince(t0).AsMillis()
+	t.Assert(elapsed1 < 500, "wildcard ReDoS check took too long: " + elapsed1.ToString() + "ms")
+
+	let longSegs = "a/".Repeat(150) + "y"
+	let t1 = time.Instant.Now()
+	t.Assert(!MustMatch(t, "**/**/**/**/**/x", longSegs))
+	t.Assert(MustMatch(t, "**/**/**/**/**/x", longSegs + "/x"))
+	t.Assert(!MustMatch(t, "**/a/**/a/**/a/**/a/**/a/**/a/**/x", longSegs))
+	t.Assert(!MustMatch(t, "**a**a**a**a**a**a**b", longSegs))
+	let elapsed2 = time.Instant.Now().DurationSince(t1).AsMillis()
+	t.Assert(elapsed2 < 500, "globstar ReDoS check took too long: " + elapsed2.ToString() + "ms")
+
+	// Deeply nested brace bomb must fail closed with LimitExceeded (no stack overflow).
+	let deepOpen = "{".Repeat(80)
+	let deepClose = "}".Repeat(80)
+	match Pattern.Compile(deepOpen + "a" + deepClose) {
+		.Ok(_) => t.Fail("expected LimitExceeded on 80-deep nested braces")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.LimitExceeded)
+	}
+	// Chained trivial braces beyond depth budget must also fail closed.
+	let chained = "{a}".Repeat(80)
+	match Pattern.Compile(chained) {
+		.Ok(_) => t.Fail("expected LimitExceeded on 80 chained braces")
+		.Err(e) => t.Equal(e.kind, GlobErrorKind.LimitExceeded)
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
+fun GlobRaceWorker(segPat: Pattern, nfaPat: Pattern, textPat: Pattern, iters: I64) -> Bool {
+	var i = 0
+	for i < iters {
+		if !segPat.Match("src/a/b/main.lin") || segPat.Match("src/a/b/main.rs") {
+			return false
+		}
+		if !nfaPat.Match("src/x/foo_bar/baz.lin") || nfaPat.Match("src/x/bar.lin") {
+			return false
+		}
+		if !textPat.Match("hello/world/42") || textPat.Match("bye") {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestGlobConcurrentRace(t: ^testing.Test) {
+	let segPat = match Pattern.Compile("src/**/*.{lin,toml}") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let nfaPat = match Pattern.Compile("src/**/foo**.lin") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let textPat = match Pattern.CompileWith("*world*[0-9]", Options{ pathMode: false }) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let tasks: List[Task[Bool]] = []
+	var w = 0
+	for w < 4 {
+		tasks.Push(spawn { GlobRaceWorker(segPat, nfaPat, textPat, 200) })
+		w += 1
+	}
+	for task in tasks {
+		t.Assert(task.Join(), "concurrent glob worker failed")
+	}
 }
 
 @Bench
