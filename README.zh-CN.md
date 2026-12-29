@@ -21,7 +21,7 @@
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.2.0"
+"lin-community/glob" = "None0.2.1"
 ```
 
 ```bash

@@ -1,5 +1,7 @@
 # glob
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin, zero-dependency glob pattern matcher for the [Lin](https://github.com/linlang-dev/lin) programming language — supporting `*`, `**` globstar segments, `?`, character classes, brace alternation, and directory tree matching in guaranteed non-exponential time.
 
 ## Features
@@ -21,7 +23,7 @@ Pure-Lin, zero-dependency glob pattern matcher for the [Lin](https://github.com/
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.2.0"
+"lin-community/glob" = "None0.2.1"
 ```
 
 ```bash
