@@ -590,6 +590,66 @@ fun TestGlobConcurrentRace(t: ^testing.Test) {
 	}
 }
 
+@Test
+fun TestIntoApisAffixStarBitsetAndLargeNfaParity(t: ^testing.Test) {
+	// FilterInto parity + appending into non-empty output list
+	let pat = match Pattern.Compile("src/**/*.{lin,toml}") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let files = ["README.md", "src/a.lin", "src/sub/b.toml", "src/sub/c.rs"]
+	let out: List[String] = ["existing"]
+	pat.FilterInto(files, out)
+	t.Equal(out.Len(), 3)
+	t.Equal(out[0], "existing")
+	t.Equal(out[1], "src/a.lin")
+	t.Equal(out[2], "src/sub/b.toml")
+
+	// EscapeInto parity + prefix preservation + fast-path plain string
+	let sb = StringBuilder.New()
+	sb.Append("PRE:")
+	EscapeInto("a*b?[c]{d}\\e", sb)
+	t.Equal(sb.Build(), "PRE:" + Escape("a*b?[c]{d}\\e"))
+	t.Equal(Escape("plain/path/file.lin"), "plain/path/file.lin")
+
+	// Affix-star overlapping prefix/suffix boundary checks (a*a must not match "a")
+	t.Assert(!MustMatch(t, "a*a", "a"))
+	t.Assert(MustMatch(t, "a*a", "aa"))
+	t.Assert(MustMatch(t, "a*a", "abca"))
+	t.Assert(!MustMatch(t, "a*a", "a/a"))
+	t.Assert(MustMatch(t, "src/foo*bar.lin", "src/foobar.lin"))
+	t.Assert(MustMatch(t, "src/foo*bar.lin", "src/foo_mid_bar.lin"))
+	t.Assert(!MustMatch(t, "src/foo*bar.lin", "src/fooba.lin"))
+
+	// Case-insensitive & UTF-8 inline globstar (bitset NFA <= 64 states)
+	let foldInline = match Pattern.CompileWith("src/**/Foo**Bar[0-9].LIN", Options{
+		pathMode: true
+		caseInsensitive: true
+		backslashEscape: false
+		normalizeBackslash: true
+	}) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(foldInline.Match(#"SRC\x\foo_mid\y\BAR7.lin"#))
+	t.Assert(!foldInline.Match(#"SRC\x\foo_mid\y\BARx.lin"#))
+	t.Assert(MustMatch(t, "**你好**世界", "a/你好/中间/世界"))
+	t.Assert(!MustMatch(t, "**你好**世界", "a/你好/中间/宇宙"))
+
+	// Large NFA (> 64 states) fallback parity: 20 inline `**a` repeats = 81 NFA states
+	let largePat = "**a".Repeat(20) + "**z"
+	let largeMatch = "x/a/".Repeat(20) + "end/z"
+	let largeMiss = "x/a/".Repeat(19) + "end/z"
+	t.Assert(MustMatch(t, largePat, largeMatch))
+	t.Assert(!MustMatch(t, largePat, largeMiss))
+}
+
 @Bench
 fun BenchGlobPathMatch(b: ^testing.Bench) {
 	let pat = match Pattern.Compile("src/**/internal/*.{lin,toml}") {

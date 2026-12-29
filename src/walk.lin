@@ -61,28 +61,27 @@ fun JoinOsPath(base: String, name: String) -> String {
 
 @When(BuildTarget.HAS_FS)
 fun MatchDirEntry(pat: Pattern, rel: String) -> Bool {
-	let plainSegs = SplitPathSpans(rel)
+	let plainBytes = rel.Bytes()
 	var slashStr = ""
-	var slashSegs: List[SegSpan] = []
 	var hasSlash = false
 
 	for br in pat.branches {
 		let ok = if br.hasTrailingSlash {
 			if !hasSlash {
 				slashStr = rel + "/"
-				slashSegs = SplitPathSpans(slashStr)
 				hasSlash = true
 			}
+			let slashBytes = slashStr.Bytes()
 			if br.hasInlineGlobstar {
-				MatchNfaStr(br.nfa, slashStr, pat.opts.caseInsensitive)
+				MatchNfaBranch(br, slashBytes, pat.opts.caseInsensitive)
 			} else {
-				MatchSegmentsSpan(br.segments, slashStr, slashSegs, pat.opts.caseInsensitive)
+				MatchSegmentsNoAlloc(br.segments, slashBytes, pat.opts.caseInsensitive)
 			}
 		} else {
 			if br.hasInlineGlobstar {
-				MatchNfaStr(br.nfa, rel, pat.opts.caseInsensitive)
+				MatchNfaBranch(br, plainBytes, pat.opts.caseInsensitive)
 			} else {
-				MatchSegmentsSpan(br.segments, rel, plainSegs, pat.opts.caseInsensitive)
+				MatchSegmentsNoAlloc(br.segments, plainBytes, pat.opts.caseInsensitive)
 			}
 		}
 		if ok {

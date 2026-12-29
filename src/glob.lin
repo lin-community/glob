@@ -29,15 +29,16 @@ def Pattern {
 			pattern
 		}
 		let expanded = try ExpandBraces(src, opts.backslashEscape, MAX_BRACE_EXPANSIONS)
-		let branches: List[CompiledBranch] = []
+		let branches = List[CompiledBranch].WithCapacity(expanded.Len())
 
 		for br in expanded {
 			if opts.pathMode {
-				let cb = try CompilePathBranch(br, opts.backslashEscape)
+				let cb = try CompilePathBranch(br, opts.backslashEscape, opts.caseInsensitive)
 				branches.Push(cb)
 			} else {
 				let toks = try CompileTextTokens(br, opts.backslashEscape)
-				branches.Push(CompiledBranch{ textTokens: toks })
+				let meta = AnalyzeTokens(toks)
+				branches.Push(CompiledBranch{ textTokens: toks; textMeta: meta })
 			}
 		}
 
@@ -51,35 +52,22 @@ def Pattern {
 		} else {
 			text
 		}
+		let bs = inp.Bytes()
+		let ci = self.opts.caseInsensitive
 		if !self.opts.pathMode {
-			let n = inp.Len()
 			for br in self.branches {
-				if MatchTokensSpan(br.textTokens, inp, 0, n, false, self.opts.caseInsensitive) {
+				if MatchTextBranch(br, bs, ci) {
 					return true
 				}
 			}
 			return false
 		}
 
-		var hasSegBranch = false
-		for br in self.branches {
-			if !br.hasInlineGlobstar {
-				hasSegBranch = true
-				break
-			}
-		}
-
-		let txtSegs: List[SegSpan] = if hasSegBranch {
-			SplitPathSpans(inp)
-		} else {
-			[]
-		}
-
 		for br in self.branches {
 			let ok = if br.hasInlineGlobstar {
-				MatchNfaStr(br.nfa, inp, self.opts.caseInsensitive)
+				MatchNfaBranch(br, bs, ci)
 			} else {
-				MatchSegmentsSpan(br.segments, inp, txtSegs, self.opts.caseInsensitive)
+				MatchSegmentsNoAlloc(br.segments, bs, ci)
 			}
 			if ok {
 				return true
@@ -88,14 +76,19 @@ def Pattern {
 		false
 	}
 
-	/// Returns a new list containing all items in `paths` that match this compiled pattern.
-	pub fun Filter(self, paths: List[String]) -> List[String] {
-		let out: List[String] = []
+	/// Appends all items in `paths` matching this compiled pattern into `out` in original order.
+	pub fun FilterInto(self, paths: List[String], out: List[String]) {
 		for p in paths {
 			if self.Match(p) {
 				out.Push(p)
 			}
 		}
+	}
+
+	/// Returns a new list containing all items in `paths` that match this compiled pattern.
+	pub fun Filter(self, paths: List[String]) -> List[String] {
+		let out: List[String] = []
+		self.FilterInto(paths, out)
 		out
 	}
 }
@@ -141,18 +134,53 @@ pub fun MatchWith(pattern: String, text: String, opts: Options) -> Bool ! GlobEr
 	.Ok(p.Match(text))
 }
 
-/// Escapes all glob metacharacters (`*`, `?`, `[`, `]`, `{`, `}`, `\`) in `literal` so it matches literally.
-pub fun Escape(literal: String) -> String {
-	let sb = StringBuilder.New()
-	var i = 0
-	for i < literal.Len() {
-		let b = literal.ByteAt(i)
-		if b == b'*' || b == b'?' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'\\' {
+@Inline
+@NoGC
+fun IsGlobMetaByte(b: U8) -> Bool {
+	b == b'*' || b == b'?' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'\\'
+}
+
+/// Appends `literal` with all glob metacharacters (`*`, `?`, `[`, `]`, `{`, `}`, `\`) escaped into `sb`.
+pub fun EscapeInto(literal: String, sb: StringBuilder) {
+	let bs = literal.Bytes()
+	let n = bs.Len()
+	sb.Reserve(n)
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		if IsGlobMetaByte(bs[i]) {
+			if i > chunkStart {
+				sb.AppendSlice(bs[chunkStart..i])
+			}
 			sb.AppendByte(b'\\')
+			sb.AppendByte(bs[i])
+			chunkStart = i + 1
 		}
-		sb.AppendByte(b)
 		i += 1
 	}
+	if chunkStart < n {
+		sb.AppendSlice(bs[chunkStart..n])
+	}
+}
+
+/// Escapes all glob metacharacters (`*`, `?`, `[`, `]`, `{`, `}`, `\`) in `literal` so it matches literally.
+pub fun Escape(literal: String) -> String {
+	let bs = literal.Bytes()
+	let n = bs.Len()
+	var hasMeta = false
+	var i: I64 = 0
+	for i < n {
+		if IsGlobMetaByte(bs[i]) {
+			hasMeta = true
+			break
+		}
+		i += 1
+	}
+	if !hasMeta {
+		return literal
+	}
+	let sb = StringBuilder.WithCapacity(n + 8)
+	EscapeInto(literal, sb)
 	sb.Build()
 }
 

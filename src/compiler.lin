@@ -3,6 +3,12 @@
 const MAX_BRACE_EXPANSIONS: I64 = 1024
 const MAX_BRACE_DEPTH: I64 = 64
 
+const NFA_KIND_MATCH: U8 = 0 as U8
+const NFA_KIND_ANY_CHAR: U8 = 1 as U8
+const NFA_KIND_ANY_NON_SLASH: U8 = 2 as U8
+const NFA_KIND_LITERAL: U8 = 3 as U8
+const NFA_KIND_CHAR_CLASS: U8 = 4 as U8
+
 struct CharRange {
 	lo: U32
 	hi: U32
@@ -22,10 +28,23 @@ struct Tok {
 	ranges: List[CharRange] = []
 }
 
+struct TokenMeta {
+	isLiteral: Bool = false
+	literal: String = ""
+	isAffixStar: Bool = false
+	prefix: String = ""
+	suffix: String = ""
+	minBytes: I64 = 0
+}
+
 struct PathSeg {
 	isGlobstar: Bool = false
 	isLiteral: Bool = false
 	literal: String = ""
+	isAffixStar: Bool = false
+	prefix: String = ""
+	suffix: String = ""
+	minBytes: I64 = 0
 	tokens: List[Tok] = []
 }
 
@@ -47,10 +66,18 @@ struct NfaInst {
 
 struct CompiledBranch {
 	textTokens: List[Tok] = []
+	textMeta: TokenMeta = TokenMeta{}
 	segments: List[PathSeg] = []
 	hasInlineGlobstar: Bool = false
 	hasTrailingSlash: Bool = false
 	nfa: List[NfaInst] = []
+	nfaUseBitset: Bool = false
+	nfaInitMask: U64 = 0 as U64
+	nfaMatchMask: U64 = 0 as U64
+	nfaNextEps: List[U64] = []
+	nfaAsciiMatch: List[U64] = []
+	nfaKinds: List[U8] = []
+	nfaLits: List[U32] = []
 	firstFlexSeg: I64 = -1
 }
 
@@ -208,6 +235,111 @@ fun ExpandBracesDepth(s: String, allowEscape: Bool, maxExpansions: I64, recDepth
 	.Ok(out)
 }
 
+fun AnalyzeTokens(tokens: List[Tok]) -> TokenMeta {
+	let n = tokens.Len()
+	var minBytes: I64 = 0
+	var starIdx: I64 = -1
+	var nonLitCount: I64 = 0
+	var allValidLit = true
+	var i = 0
+	for i < n {
+		match tokens[i].kind {
+			.Literal(cp) => {
+				minBytes += CodePointByteLen(cp)
+				if cp >= UTF8_INVALID_BASE {
+					allValidLit = false
+				}
+			}
+			.AnySeq => {
+				nonLitCount += 1
+				if starIdx < 0 {
+					starIdx = i
+				}
+			}
+			.InlineGlobstar => {
+				nonLitCount += 1
+				starIdx = -2
+			}
+			.AnyOne => {
+				minBytes += 1
+				nonLitCount += 1
+				starIdx = -2
+			}
+			.CharClass => {
+				minBytes += 1
+				nonLitCount += 1
+				starIdx = -2
+			}
+		}
+		i += 1
+	}
+
+	if nonLitCount == 0 && allValidLit {
+		let sb = StringBuilder.WithCapacity(minBytes)
+		var k = 0
+		for k < n {
+			if let .Literal(cp) = tokens[k].kind {
+				_ = AppendCodePointUtf8(sb, cp)
+			}
+			k += 1
+		}
+		let lit = sb.Build()
+		return TokenMeta{ isLiteral: true; literal: lit; minBytes: minBytes }
+	}
+
+	// Leading valid-UTF-8 literal prefix
+	let preSb = StringBuilder.New()
+	var preEnd = 0
+	for preEnd < n {
+		match tokens[preEnd].kind {
+			.Literal(cp) => {
+				if !AppendCodePointUtf8(preSb, cp) {
+					break
+				}
+				preEnd += 1
+			}
+			_ => break
+		}
+	}
+	let prefix = if preSb.Len() > 0 { preSb.Build() } else { "" }
+
+	// Trailing valid-UTF-8 literal suffix
+	var sufStart = n
+	for sufStart > preEnd {
+		match tokens[sufStart - 1].kind {
+			.Literal(cp) => {
+				if cp >= UTF8_INVALID_BASE {
+					break
+				}
+				sufStart -= 1
+			}
+			_ => break
+		}
+	}
+	var suffix = ""
+	if sufStart < n {
+		let sufSb = StringBuilder.New()
+		var k = sufStart
+		for k < n {
+			if let .Literal(cp) = tokens[k].kind {
+				_ = AppendCodePointUtf8(sufSb, cp)
+			}
+			k += 1
+		}
+		suffix = sufSb.Build()
+	}
+
+	let isAffixStar = nonLitCount == 1 && starIdx >= 0 && preEnd == starIdx && sufStart == starIdx + 1
+	TokenMeta{
+		isLiteral: false
+		literal: ""
+		isAffixStar: isAffixStar
+		prefix: prefix
+		suffix: suffix
+		minBytes: minBytes
+	}
+}
+
 fun CompileTextTokens(s: String, allowEscape: Bool) -> List[Tok] ! GlobError {
 	let tokens: List[Tok] = []
 	var i = 0
@@ -255,31 +387,17 @@ fun MakePathSeg(tokens: List[Tok]) -> PathSeg {
 			return PathSeg{ isGlobstar: true; tokens: [] }
 		}
 	}
-	var allLit = true
-	let sb = StringBuilder.New()
-	for tok in tokens {
-		match tok.kind {
-			.Literal(cp) => {
-				if !AppendCodePointUtf8(sb, cp) {
-					allLit = false
-					break
-				}
-			}
-			_ => {
-				allLit = false
-				break
-			}
-		}
+	let meta = AnalyzeTokens(tokens)
+	PathSeg{
+		isGlobstar: false
+		isLiteral: meta.isLiteral
+		literal: meta.literal
+		isAffixStar: meta.isAffixStar
+		prefix: meta.prefix
+		suffix: meta.suffix
+		minBytes: meta.minBytes
+		tokens: tokens
 	}
-	if allLit {
-		return PathSeg{
-			isGlobstar: false
-			isLiteral: true
-			literal: sb.Build()
-			tokens: tokens
-		}
-	}
-	PathSeg{ isGlobstar: false; tokens: tokens }
 }
 
 fun EmitAnyCharLoop(insts: List[NfaInst]) {
@@ -351,7 +469,41 @@ fun BuildPathNfa(segs: List[PathSeg]) -> List[NfaInst] {
 	insts
 }
 
-fun CompilePathBranch(s: String, allowEscape: Bool) -> CompiledBranch ! GlobError {
+fun ComputeEpsClosure64(insts: List[NfaInst], startPc: I64, stack: List[I64]) -> U64 {
+	let numStates = insts.Len()
+	var mask: U64 = 0 as U64
+	var visited: U64 = 0 as U64
+	stack.Clear()
+	stack.Push(startPc)
+	for stack.Len() > 0 {
+		let pc = match stack.Pop() {
+			.Some(v) => v
+			.None => break
+		}
+		if pc < 0 || pc >= numStates {
+			continue
+		}
+		let bit = (1 as U64) << (pc as U64)
+		if (visited & bit) != 0 as U64 {
+			continue
+		}
+		visited = visited | bit
+		let inst = insts[pc]
+		match inst.op {
+			.Jump => stack.Push(inst.t1)
+			.Split => {
+				stack.Push(inst.t2)
+				stack.Push(inst.t1)
+			}
+			_ => {
+				mask = mask | bit
+			}
+		}
+	}
+	mask
+}
+
+fun CompilePathBranch(s: String, allowEscape: Bool, caseInsensitive: Bool) -> CompiledBranch ! GlobError {
 	let rawSegs: List[PathSeg] = []
 	var curTokens: List[Tok] = []
 	var i = 0
@@ -449,11 +601,111 @@ fun CompilePathBranch(s: String, allowEscape: Bool) -> CompiledBranch ! GlobErro
 	} else {
 		[]
 	}
+	var nfaUseBitset = false
+	var nfaInitMask: U64 = 0 as U64
+	var nfaMatchMask: U64 = 0 as U64
+	var nfaNextEps: List[U64] = []
+	var nfaAsciiMatch: List[U64] = []
+	var nfaKinds: List[U8] = []
+	var nfaLits: List[U32] = []
+	if hasInlineGlobstar && nfa.Len() > 0 && nfa.Len() <= 64 {
+		let numStates = nfa.Len()
+		nfaUseBitset = true
+		let stack = List[I64].WithCapacity(numStates)
+		let eps = List[U64].WithCapacity(numStates)
+		var pc = 0
+		for pc < numStates {
+			eps.Push(ComputeEpsClosure64(nfa, pc, stack))
+			pc += 1
+		}
+		nfaInitMask = eps[0]
+		nfaNextEps = List[U64].WithCapacity(numStates)
+		nfaKinds = List[U8].WithCapacity(numStates)
+		nfaLits = List[U32].WithCapacity(numStates)
+		pc = 0
+		for pc < numStates {
+			let nextM = if pc + 1 < numStates {
+				eps[pc + 1]
+			} else {
+				0 as U64
+			}
+			nfaNextEps.Push(nextM)
+			let inst = nfa[pc]
+			match inst.op {
+				.Match => {
+					nfaMatchMask = nfaMatchMask | ((1 as U64) << (pc as U64))
+					nfaKinds.Push(NFA_KIND_MATCH)
+					nfaLits.Push(0 as U32)
+				}
+				.AnyChar => {
+					nfaKinds.Push(NFA_KIND_ANY_CHAR)
+					nfaLits.Push(0 as U32)
+				}
+				.AnyNonSlash => {
+					nfaKinds.Push(NFA_KIND_ANY_NON_SLASH)
+					nfaLits.Push(0 as U32)
+				}
+				.Token => match inst.tok.kind {
+					.Literal(cp) => {
+						nfaKinds.Push(NFA_KIND_LITERAL)
+						nfaLits.Push(cp)
+					}
+					_ => {
+						nfaKinds.Push(NFA_KIND_CHAR_CLASS)
+						nfaLits.Push(0 as U32)
+					}
+				}
+				_ => {
+					nfaKinds.Push(NFA_KIND_MATCH)
+					nfaLits.Push(0 as U32)
+				}
+			}
+			pc += 1
+		}
+		nfaAsciiMatch = List[U64].WithCapacity(128)
+		var c: I64 = 0
+		for c < 128 {
+			let ch = c as U32
+			var m: U64 = 0 as U64
+			var sPc = 0
+			for sPc < numStates {
+				let k = nfaKinds[sPc]
+				let accepted = if k == NFA_KIND_ANY_CHAR {
+					true
+				} else if k == NFA_KIND_ANY_NON_SLASH {
+					ch != CP_SLASH
+				} else if k == NFA_KIND_LITERAL {
+					if caseInsensitive {
+						ToAsciiLowerCp(ch) == ToAsciiLowerCp(nfaLits[sPc])
+					} else {
+						ch == nfaLits[sPc]
+					}
+				} else if k == NFA_KIND_CHAR_CLASS {
+					TokenMatches(nfa[sPc].tok, ch, true, caseInsensitive)
+				} else {
+					false
+				}
+				if accepted {
+					m = m | ((1 as U64) << (sPc as U64))
+				}
+				sPc += 1
+			}
+			nfaAsciiMatch.Push(m)
+			c += 1
+		}
+	}
 	.Ok(CompiledBranch{
 		segments: segs
 		hasInlineGlobstar: hasInlineGlobstar
 		hasTrailingSlash: hasTrailingSlash
 		nfa: nfa
+		nfaUseBitset: nfaUseBitset
+		nfaInitMask: nfaInitMask
+		nfaMatchMask: nfaMatchMask
+		nfaNextEps: nfaNextEps
+		nfaAsciiMatch: nfaAsciiMatch
+		nfaKinds: nfaKinds
+		nfaLits: nfaLits
 		firstFlexSeg: firstFlexSeg
 	})
 }

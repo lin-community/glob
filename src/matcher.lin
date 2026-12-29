@@ -1,5 +1,8 @@
 // Non-backtracking token, segment, and Thompson NFA matching engines.
 
+import core.bits as corebits
+
+@Inline
 @NoGC
 fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> Bool {
 	match tok.kind {
@@ -47,15 +50,16 @@ fun TokenMatches(tok: Tok, ch: U32, slashIsSep: Bool, caseInsensitive: Bool) -> 
 }
 
 /// Non-backtracking linear/polynomial-time single-level wildcard matcher directly over UTF-8 byte spans.
-fun MatchTokensSpan(
+fun MatchTokensRange(
 	tokens: List[Tok],
-	s: String,
+	bs: Slice[U8],
 	start: I64,
 	end: I64,
 	slashIsSep: Bool,
 	caseInsensitive: Bool,
 ) -> Bool {
 	let m = tokens.Len()
+	let n = bs.Len()
 	var px = 0
 	var tx = start
 	var nextPx = 0
@@ -65,29 +69,71 @@ fun MatchTokensSpan(
 	for px < m || tx < end {
 		if px < m {
 			let tok = tokens[px]
-			let isStar = match tok.kind {
-				.AnySeq => true
-				.InlineGlobstar => true
-				_ => false
-			}
-			if isStar {
-				hasStar = true
-				nextPx = px + 1
-				if tx < end {
-					let step = NextCodePoint(s, tx)
-					nextTx = tx + step.1
-				} else {
-					nextTx = end + 1
-				}
-				px += 1
-				continue
-			}
-			if tx < end {
-				let step = NextCodePoint(s, tx)
-				if TokenMatches(tok, step.0, slashIsSep, caseInsensitive) {
+			match tok.kind {
+				.AnySeq | .InlineGlobstar => {
+					hasStar = true
+					nextPx = px + 1
+					if tx < end {
+						if bs[tx] < UTF8_ASCII_LIMIT {
+							nextTx = tx + 1
+						} else {
+							let step = NextCodePointBytes(bs, n, tx)
+							nextTx = tx + step.1
+						}
+					} else {
+						nextTx = end + 1
+					}
 					px += 1
-					tx += step.1
 					continue
+				}
+				.Literal(expected) => {
+					if tx < end {
+						let b0 = bs[tx]
+						if b0 < UTF8_ASCII_LIMIT {
+							let ch = b0 as U32
+							let ok = if caseInsensitive {
+								ToAsciiLowerCp(ch) == ToAsciiLowerCp(expected)
+							} else {
+								ch == expected
+							}
+							if ok {
+								px += 1
+								tx += 1
+								continue
+							}
+						} else {
+							let step = NextCodePointBytes(bs, n, tx)
+							let ok = if caseInsensitive {
+								ToAsciiLowerCp(step.0) == ToAsciiLowerCp(expected)
+							} else {
+								step.0 == expected
+							}
+							if ok {
+								px += 1
+								tx += step.1
+								continue
+							}
+						}
+					}
+				}
+				_ => {
+					if tx < end {
+						let b0 = bs[tx]
+						var ch: U32 = 0 as U32
+						var stepLen: I64 = 1
+						if b0 < UTF8_ASCII_LIMIT {
+							ch = b0 as U32
+						} else {
+							let step = NextCodePointBytes(bs, n, tx)
+							ch = step.0
+							stepLen = step.1
+						}
+						if TokenMatches(tok, ch, slashIsSep, caseInsensitive) {
+							px += 1
+							tx += stepLen
+							continue
+						}
+					}
 				}
 			}
 		}
@@ -95,8 +141,12 @@ fun MatchTokensSpan(
 			px = nextPx
 			tx = nextTx
 			if nextTx < end {
-				let step = NextCodePoint(s, nextTx)
-				nextTx += step.1
+				if bs[nextTx] < UTF8_ASCII_LIMIT {
+					nextTx += 1
+				} else {
+					let step = NextCodePointBytes(bs, n, nextTx)
+					nextTx += step.1
+				}
 			} else {
 				nextTx = end + 1
 			}
@@ -107,53 +157,190 @@ fun MatchTokensSpan(
 	true
 }
 
-fun MatchSegSpan(seg: PathSeg, s: String, span: SegSpan, caseInsensitive: Bool) -> Bool {
-	if seg.isLiteral {
-		return SpanEqualsLiteral(s, span, seg.literal, caseInsensitive)
+fun MatchTextBranch(br: CompiledBranch, bs: Slice[U8], caseInsensitive: Bool) -> Bool {
+	let n = bs.Len()
+	let meta = br.textMeta
+	if meta.isLiteral {
+		return BytesEqRange(bs, 0, n, meta.literal.Bytes(), caseInsensitive)
 	}
-	MatchTokensSpan(seg.tokens, s, span.start, span.end, true, caseInsensitive)
-}
-
-/// Non-backtracking segment-level `**` matcher without exponential blowup.
-fun MatchSegmentsSpan(patSegs: List[PathSeg], s: String, txtSegs: List[SegSpan], caseInsensitive: Bool) -> Bool {
-	let pLen = patSegs.Len()
-	// A pattern with a leading `/` (leading empty literal segment followed by more segments)
-	// cannot match an empty string (which contains no `/`).
-	if pLen >= 2 && !patSegs[0].isGlobstar && patSegs[0].isLiteral && patSegs[0].literal == "" && s.Len() == 0 {
+	if n < meta.minBytes {
 		return false
 	}
-	let tLen = txtSegs.Len()
+	if meta.isAffixStar {
+		let pre = meta.prefix.Bytes()
+		let suf = meta.suffix.Bytes()
+		return BytesStartsWithRange(bs, 0, n, pre, caseInsensitive) && BytesEndsWithRange(bs, 0, n, suf, caseInsensitive)
+	}
+	if meta.prefix.Len() > 0 && !BytesStartsWithRange(bs, 0, n, meta.prefix.Bytes(), caseInsensitive) {
+		return false
+	}
+	if meta.suffix.Len() > 0 && !BytesEndsWithRange(bs, 0, n, meta.suffix.Bytes(), caseInsensitive) {
+		return false
+	}
+	MatchTokensRange(br.textTokens, bs, 0, n, false, caseInsensitive)
+}
+
+@Inline
+fun MatchSegRange(seg: PathSeg, bs: Slice[U8], start: I64, end: I64, caseInsensitive: Bool) -> Bool {
+	if seg.isLiteral {
+		return BytesEqRange(bs, start, end, seg.literal.Bytes(), caseInsensitive)
+	}
+	let spanLen = end - start
+	if spanLen < seg.minBytes {
+		return false
+	}
+	if seg.isAffixStar {
+		let pre = seg.prefix.Bytes()
+		let suf = seg.suffix.Bytes()
+		return BytesStartsWithRange(bs, start, end, pre, caseInsensitive) &&
+			BytesEndsWithRange(bs, start, end, suf, caseInsensitive)
+	}
+	if seg.prefix.Len() > 0 && !BytesStartsWithRange(bs, start, end, seg.prefix.Bytes(), caseInsensitive) {
+		return false
+	}
+	if seg.suffix.Len() > 0 && !BytesEndsWithRange(bs, start, end, seg.suffix.Bytes(), caseInsensitive) {
+		return false
+	}
+	MatchTokensRange(seg.tokens, bs, start, end, true, caseInsensitive)
+}
+
+fun MatchSegSpan(seg: PathSeg, s: String, span: SegSpan, caseInsensitive: Bool) -> Bool {
+	MatchSegRange(seg, s.Bytes(), span.start, span.end, caseInsensitive)
+}
+
+/// Zero-allocation non-backtracking segment-level `**` matcher directly over path bytes.
+fun MatchSegmentsNoAlloc(patSegs: List[PathSeg], bs: Slice[U8], caseInsensitive: Bool) -> Bool {
+	let pLen = patSegs.Len()
+	let n = bs.Len()
+	// A pattern with a leading `/` (leading empty literal segment followed by more segments)
+	// cannot match an empty string (which contains no `/`).
+	if pLen >= 2 && !patSegs[0].isGlobstar && patSegs[0].isLiteral && patSegs[0].literal == "" && n == 0 {
+		return false
+	}
+	// Fast necessary-condition check on the final non-`**` segment before walking from the start.
+	if pLen >= 1 && !patSegs[pLen - 1].isGlobstar {
+		let lastSlash = FindLastSlash(bs, n)
+		if pLen == 1 {
+			if lastSlash >= 0 {
+				return false
+			}
+			return MatchSegRange(patSegs[0], bs, 0, n, caseInsensitive)
+		}
+		if !MatchSegRange(patSegs[pLen - 1], bs, lastSlash + 1, n, caseInsensitive) {
+			return false
+		}
+	}
+
 	var px = 0
-	var tx = 0
+	var txStart: I64 = 0
+	var txEnd = FindSlashOrEnd(bs, 0, n)
 	var nextPx = 0
-	var nextTx = 0
+	var nextTxStart: I64 = n + 2
 	var hasGlobstar = false
 
-	for px < pLen || tx < tLen {
+	for px < pLen || txStart <= n {
 		if px < pLen {
 			let seg = patSegs[px]
 			if seg.isGlobstar {
 				hasGlobstar = true
 				nextPx = px + 1
-				nextTx = tx + 1
+				nextTxStart = if txStart <= n { txEnd + 1 } else { n + 2 }
 				px += 1
 				continue
 			}
-			if tx < tLen && MatchSegSpan(seg, s, txtSegs[tx], caseInsensitive) {
+			if txStart <= n && MatchSegRange(seg, bs, txStart, txEnd, caseInsensitive) {
 				px += 1
-				tx += 1
+				txStart = txEnd + 1
+				if txStart <= n {
+					txEnd = FindSlashOrEnd(bs, txStart, n)
+				}
 				continue
 			}
 		}
-		if hasGlobstar && nextTx <= tLen {
+		if hasGlobstar && nextTxStart <= n + 1 {
 			px = nextPx
-			tx = nextTx
-			nextTx += 1
+			txStart = nextTxStart
+			if txStart <= n {
+				txEnd = FindSlashOrEnd(bs, txStart, n)
+				nextTxStart = txEnd + 1
+			} else {
+				nextTxStart = n + 2
+			}
 			continue
 		}
 		return false
 	}
 	true
+}
+
+/// Zero-allocation 64-state bitset Thompson NFA matcher with compile-time epsilon closures
+/// and a 128-entry ASCII acceptance mask table.
+fun MatchNfaBitset(br: CompiledBranch, bs: Slice[U8], caseInsensitive: Bool) -> Bool {
+	let n = bs.Len()
+	let matchMask = br.nfaMatchMask
+	let activeMask = ~matchMask
+	let nextEps = br.nfaNextEps
+	let asciiMatch = br.nfaAsciiMatch
+	let kinds = br.nfaKinds
+	let lits = br.nfaLits
+	let insts = br.nfa
+	var curr = br.nfaInitMask
+	var idx: I64 = 0
+
+	for idx < n {
+		let b0 = bs[idx]
+		var next: U64 = 0 as U64
+		if b0 < UTF8_ASCII_LIMIT {
+			var b = curr & asciiMatch[b0 as I64]
+			idx += 1
+			for b != 0 as U64 {
+				let pc = corebits.TrailingZeros64(b)
+				b = b & b - 1 as U64
+				next = next | nextEps[pc]
+			}
+		} else {
+			let active = curr & activeMask
+			if active == 0 as U64 {
+				return false
+			}
+			let step = NextCodePointBytes(bs, n, idx)
+			let ch = step.0
+			idx += step.1
+			let cmpCh = if caseInsensitive {
+				ToAsciiLowerCp(ch)
+			} else {
+				ch
+			}
+			var b = active
+			for b != 0 as U64 {
+				let pc = corebits.TrailingZeros64(b)
+				b = b & b - 1 as U64
+				let k = kinds[pc]
+				if k == NFA_KIND_ANY_CHAR || k == NFA_KIND_ANY_NON_SLASH {
+					next = next | nextEps[pc]
+				} else if k == NFA_KIND_LITERAL {
+					let exp = lits[pc]
+					let cmpExp = if caseInsensitive {
+						ToAsciiLowerCp(exp)
+					} else {
+						exp
+					}
+					if cmpCh == cmpExp {
+						next = next | nextEps[pc]
+					}
+				} else {
+					if TokenMatches(insts[pc].tok, ch, true, caseInsensitive) {
+						next = next | nextEps[pc]
+					}
+				}
+			}
+		}
+		curr = next
+		if curr == 0 as U64 {
+			return false
+		}
+	}
+	(curr & matchMask) != 0 as U64
 }
 
 fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen: I64, stack: List[I64], startPc: I64) {
@@ -180,16 +367,20 @@ fun AddNfaState(insts: List[NfaInst], states: List[I64], seenGen: List[I64], gen
 	}
 }
 
-fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool {
+fun MatchNfaBranch(br: CompiledBranch, bs: Slice[U8], caseInsensitive: Bool) -> Bool {
+	if br.nfaUseBitset {
+		return MatchNfaBitset(br, bs, caseInsensitive)
+	}
+	let insts = br.nfa
 	let numStates = insts.Len()
 	if numStates == 0 {
 		return false
 	}
 
-	var curr: List[I64] = []
-	var next: List[I64] = []
-	let stack: List[I64] = []
-	let seenGen: List[I64] = []
+	var curr = List[I64].WithCapacity(numStates)
+	var next = List[I64].WithCapacity(numStates)
+	let stack = List[I64].WithCapacity(numStates)
+	let seenGen = List[I64].WithCapacity(numStates)
 	var vi = 0
 	for vi < numStates {
 		seenGen.Push(0)
@@ -199,15 +390,22 @@ fun MatchNfaStr(insts: List[NfaInst], s: String, caseInsensitive: Bool) -> Bool 
 	var gen: I64 = 1
 	AddNfaState(insts, curr, seenGen, gen, stack, 0)
 
-	let n = s.Len()
+	let n = bs.Len()
 	var idx = 0
 	for idx < n {
 		if curr.Len() == 0 {
 			return false
 		}
-		let step = NextCodePoint(s, idx)
-		let ch = step.0
-		idx += step.1
+		let b0 = bs[idx]
+		var ch: U32 = 0 as U32
+		if b0 < UTF8_ASCII_LIMIT {
+			ch = b0 as U32
+			idx += 1
+		} else {
+			let step = NextCodePointBytes(bs, n, idx)
+			ch = step.0
+			idx += step.1
+		}
 		next.Clear()
 		gen += 1
 		for pc in curr {
