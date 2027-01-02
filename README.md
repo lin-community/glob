@@ -23,8 +23,10 @@ Pure-Lin, zero-dependency glob pattern matcher for the [Lin](https://github.com/
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.2.3"
+"lin-community/glob" = "^0.2.5"
 ```
+
+Requires Lin `>=0.22.0`.
 
 ```bash
 lin fetch
@@ -56,18 +58,18 @@ pub fun Main() -> I64 {
 
 ## Benchmarks
 
-Measured with official `Lin 0.22.0-rc.1` on `aarch64-macos` (`0 unsafe`, pure Lin):
+Measured with official `Lin 0.22.0` on `aarch64-macos` (`0 unsafe`, pure Lin):
 
 ```bash
-lin bench --opt speed --samples 5 --time 200ms .
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| Benchmark | Median (`0.2.2` -> `0.2.3`) | Throughput | B/op | allocs/op |
+| Benchmark | `0.2.5` Median | Throughput | B/op | allocs/op |
 |---|---:|---:|---:|---:|
-| `BenchGlobPathMatch` | 882.8 ns -> **241.8 ns** (3.65x) | 118.3 MB/s | 0 B | 0 (was 3) |
-| `BenchGlobExtremeWildcards/star_128` | 3.5 µs -> **273.2 ns** (12.8x) | 446.9 MB/s | 0 B | 0 (was 2) |
-| `BenchGlobExtremeWildcards/globstar_48` | 2.1 µs -> **53.9 ns** (39.0x) | 1.68 GB/s | 0 B | 0 (was 6) |
-| `BenchGlobExtremeWildcards/inline_nfa_48` | 56.8 µs -> **1.4 µs** (40.6x) | 64.2 MB/s | 0 B | 0 (was 16) |
+| `BenchGlobPathMatch` | **304.4 ns** | 94.0 MB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/star_128` | **325.3 ns** | 375.2 MB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/globstar_48` | **63.3 ns** | 1.43 GB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/inline_nfa_48` | **1.9 µs** | 49.3 MB/s | 0 B | 0 |
 
 ## License
 

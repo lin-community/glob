@@ -21,8 +21,10 @@
 
 ```toml
 [dependencies]
-"lin-community/glob" = "0.2.3"
+"lin-community/glob" = "^0.2.5"
 ```
+
+需要 Lin `>=0.22.0`。
 
 ```bash
 lin add lin-community/glob
@@ -55,18 +57,18 @@ pub fun Main() -> I64 {
 
 ## 性能基线
 
-在官方 `Lin 0.22.0-rc.1`（`aarch64-macos`，`0 unsafe` 纯 Lin）下实测：
+在官方 `Lin 0.22.0`（`aarch64-macos`，`0 unsafe` 纯 Lin）下实测：
 
 ```bash
-lin bench --opt speed --samples 5 --time 200ms .
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| 基准 | 中位数（`0.2.2` -> `0.2.3`） | 吞吐量 | B/op | allocs/op |
+| 基准 | `0.2.5` 中位数 | 吞吐量 | B/op | allocs/op |
 |---|---:|---:|---:|---:|
-| `BenchGlobPathMatch` | 882.8 ns -> **241.8 ns** (3.65x) | 118.3 MB/s | 0 B | 0 (原 3) |
-| `BenchGlobExtremeWildcards/star_128` | 3.5 µs -> **273.2 ns** (12.8x) | 446.9 MB/s | 0 B | 0 (原 2) |
-| `BenchGlobExtremeWildcards/globstar_48` | 2.1 µs -> **53.9 ns** (39.0x) | 1.68 GB/s | 0 B | 0 (原 6) |
-| `BenchGlobExtremeWildcards/inline_nfa_48` | 56.8 µs -> **1.4 µs** (40.6x) | 64.2 MB/s | 0 B | 0 (原 16) |
+| `BenchGlobPathMatch` | **304.4 ns** | 94.0 MB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/star_128` | **325.3 ns** | 375.2 MB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/globstar_48` | **63.3 ns** | 1.43 GB/s | 0 B | 0 |
+| `BenchGlobExtremeWildcards/inline_nfa_48` | **1.9 µs** | 49.3 MB/s | 0 B | 0 |
 
 ## 许可证
 

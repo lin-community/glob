@@ -1,0 +1,311 @@
+// Path-glob NFA construction, epsilon-closure bitset precomputation, and branch compilation.
+
+fun EmitAnyCharLoop(insts: List[NfaInst]) {
+	let head = insts.Len()
+	insts.Push(NfaInst{ op: .Split; t1: head + 1; t2: head + 3 })
+	insts.Push(NfaInst{ op: .AnyChar })
+	insts.Push(NfaInst{ op: .Jump; t1: head })
+}
+
+fun EmitAnyNonSlashLoop(insts: List[NfaInst]) {
+	let head = insts.Len()
+	insts.Push(NfaInst{ op: .Split; t1: head + 1; t2: head + 3 })
+	insts.Push(NfaInst{ op: .AnyNonSlash })
+	insts.Push(NfaInst{ op: .Jump; t1: head })
+}
+
+fun BuildPathNfa(segs: List[PathSeg]) -> List[NfaInst] {
+	let insts: List[NfaInst] = []
+	let slashTok = Tok{ kind: .Literal(CP_SLASH) }
+	let k = segs.Len()
+
+	if k == 1 && segs[0].isGlobstar {
+		EmitAnyCharLoop(insts)
+		insts.Push(NfaInst{ op: .Match })
+		return insts
+	}
+
+	var idx = 0
+	for idx < k {
+		let seg = segs[idx]
+		if seg.isGlobstar {
+			if idx == 0 {
+				// Leading `**/`: 0 segments (jump to pc+5) or `.*` + `/`
+				let pc = insts.Len()
+				insts.Push(NfaInst{ op: .Split; t1: pc + 1; t2: pc + 5 })
+				EmitAnyCharLoop(insts)
+				insts.Push(NfaInst{ op: .Token; tok: slashTok })
+			} else if idx == k - 1 {
+				// Trailing `/**`: 0 segments (jump to pc+5) or `/` + `.*`
+				let pc = insts.Len()
+				insts.Push(NfaInst{ op: .Split; t1: pc + 1; t2: pc + 5 })
+				insts.Push(NfaInst{ op: .Token; tok: slashTok })
+				EmitAnyCharLoop(insts)
+			} else {
+				// Middle `/**/`: `/` then (0 intermediate segments -> pc+5, or `.*` + `/`)
+				insts.Push(NfaInst{ op: .Token; tok: slashTok })
+				let pc = insts.Len()
+				insts.Push(NfaInst{ op: .Split; t1: pc + 1; t2: pc + 5 })
+				EmitAnyCharLoop(insts)
+				insts.Push(NfaInst{ op: .Token; tok: slashTok })
+			}
+		} else {
+			if idx > 0 && !segs[idx - 1].isGlobstar {
+				insts.Push(NfaInst{ op: .Token; tok: slashTok })
+			}
+			for tok in seg.tokens {
+				match tok.kind {
+					.InlineGlobstar => EmitAnyCharLoop(insts)
+					.AnySeq => EmitAnyNonSlashLoop(insts)
+					.AnyOne => insts.Push(NfaInst{ op: .AnyNonSlash })
+					_ => insts.Push(NfaInst{ op: .Token; tok: tok })
+				}
+			}
+		}
+		idx += 1
+	}
+
+	insts.Push(NfaInst{ op: .Match })
+	insts
+}
+
+fun ComputeEpsClosure64(insts: List[NfaInst], startPc: I64, stack: List[I64]) -> U64 {
+	let numStates = insts.Len()
+	var mask: U64 = 0 as U64
+	var visited: U64 = 0 as U64
+	stack.Clear()
+	stack.Push(startPc)
+	for stack.Len() > 0 {
+		let pc = match stack.Pop() {
+			.Some(v) => v
+			.None => break
+		}
+		if pc < 0 || pc >= numStates {
+			continue
+		}
+		let bit = (1 as U64) << (pc as U64)
+		if (visited & bit) != 0 as U64 {
+			continue
+		}
+		visited = visited | bit
+		let inst = insts[pc]
+		match inst.op {
+			.Jump => stack.Push(inst.t1)
+			.Split => {
+				stack.Push(inst.t2)
+				stack.Push(inst.t1)
+			}
+			_ => {
+				mask = mask | bit
+			}
+		}
+	}
+	mask
+}
+
+fun CompilePathBranch(s: String, allowEscape: Bool, caseInsensitive: Bool) -> CompiledBranch ! GlobError {
+	let rawSegs: List[PathSeg] = []
+	var curTokens: List[Tok] = []
+	var i = 0
+
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if allowEscape && b == b'\\' {
+			if i + 1 >= s.Len() {
+				return .Err(GlobError.New(.Parse, "trailing backslash escape in pattern"))
+			}
+			let step = NextCodePoint(s, i + 1)
+			i = i + 1 + step.1
+			if step.0 == CP_SLASH {
+				rawSegs.Push(MakePathSeg(curTokens))
+				curTokens = []
+			} else {
+				curTokens.Push(Tok{ kind: .Literal(step.0) })
+			}
+		} else if b == b'/' {
+			rawSegs.Push(MakePathSeg(curTokens))
+			curTokens = []
+			i += 1
+		} else if b == b'?' {
+			curTokens.Push(Tok{ kind: .AnyOne })
+			i += 1
+		} else if b == b'*' {
+			var stars = 0
+			for i < s.Len() && s.ByteAt(i) == b'*' {
+				stars += 1
+				i += 1
+			}
+			let starTok = if stars >= 2 {
+				Tok{ kind: .InlineGlobstar }
+			} else {
+				Tok{ kind: .AnySeq }
+			}
+			if curTokens.Len() > 0 {
+				let lastIdx = curTokens.Len() - 1
+				match curTokens[lastIdx].kind {
+					.InlineGlobstar => {}
+					.AnySeq => {
+						curTokens[lastIdx] = Tok{ kind: .InlineGlobstar }
+					}
+					_ => curTokens.Push(starTok)
+				}
+			} else {
+				curTokens.Push(starTok)
+			}
+		} else if b == b'[' {
+			let parsed = try ParseCharClass(s, i, allowEscape)
+			curTokens.Push(parsed.0)
+			i = parsed.1
+		} else {
+			let step = NextCodePoint(s, i)
+			curTokens.Push(Tok{ kind: .Literal(step.0) })
+			i += step.1
+		}
+	}
+	rawSegs.Push(MakePathSeg(curTokens))
+
+	// Collapse adjacent standalone `**` segments (`**/**` -> `**`)
+	let segs: List[PathSeg] = []
+	for seg in rawSegs {
+		if seg.isGlobstar && segs.Len() > 0 && segs[segs.Len() - 1].isGlobstar {
+			continue
+		}
+		segs.Push(seg)
+	}
+
+	var hasInlineGlobstar = false
+	var firstFlexSeg: I64 = -1
+	var si = 0
+	for si < segs.Len() {
+		let seg = segs[si]
+		if seg.isGlobstar {
+			if firstFlexSeg < 0 {
+				firstFlexSeg = si
+			}
+		} else {
+			for tok in seg.tokens {
+				if let .InlineGlobstar = tok.kind {
+					hasInlineGlobstar = true
+					if firstFlexSeg < 0 {
+						firstFlexSeg = si
+					}
+				}
+			}
+		}
+		si += 1
+	}
+
+	let hasTrailingSlash = segs.Len() >= 2 && !segs[segs.Len() - 1].isGlobstar && segs[segs.Len() - 1].tokens.Len() == 0
+	let nfa: List[NfaInst] = if hasInlineGlobstar {
+		BuildPathNfa(segs)
+	} else {
+		[]
+	}
+	var nfaUseBitset = false
+	var nfaInitMask: U64 = 0 as U64
+	var nfaMatchMask: U64 = 0 as U64
+	var nfaNextEps: List[U64] = []
+	var nfaAsciiMatch: List[U64] = []
+	var nfaKinds: List[U8] = []
+	var nfaLits: List[U32] = []
+	if hasInlineGlobstar && nfa.Len() > 0 && nfa.Len() <= 64 {
+		let numStates = nfa.Len()
+		nfaUseBitset = true
+		let stack = List[I64].WithCapacity(numStates)
+		let eps = List[U64].WithCapacity(numStates)
+		var pc = 0
+		for pc < numStates {
+			eps.Push(ComputeEpsClosure64(nfa, pc, stack))
+			pc += 1
+		}
+		nfaInitMask = eps[0]
+		nfaNextEps = List[U64].WithCapacity(numStates)
+		nfaKinds = List[U8].WithCapacity(numStates)
+		nfaLits = List[U32].WithCapacity(numStates)
+		pc = 0
+		for pc < numStates {
+			let nextM = if pc + 1 < numStates {
+				eps[pc + 1]
+			} else {
+				0 as U64
+			}
+			nfaNextEps.Push(nextM)
+			let inst = nfa[pc]
+			match inst.op {
+				.Match => {
+					nfaMatchMask = nfaMatchMask | ((1 as U64) << (pc as U64))
+					nfaKinds.Push(NFA_KIND_MATCH)
+					nfaLits.Push(0 as U32)
+				}
+				.AnyChar => {
+					nfaKinds.Push(NFA_KIND_ANY_CHAR)
+					nfaLits.Push(0 as U32)
+				}
+				.AnyNonSlash => {
+					nfaKinds.Push(NFA_KIND_ANY_NON_SLASH)
+					nfaLits.Push(0 as U32)
+				}
+				.Token => match inst.tok.kind {
+					.Literal(cp) => {
+						nfaKinds.Push(NFA_KIND_LITERAL)
+						nfaLits.Push(cp)
+					}
+					_ => {
+						nfaKinds.Push(NFA_KIND_CHAR_CLASS)
+						nfaLits.Push(0 as U32)
+					}
+				}
+				_ => {
+					nfaKinds.Push(NFA_KIND_MATCH)
+					nfaLits.Push(0 as U32)
+				}
+			}
+			pc += 1
+		}
+		nfaAsciiMatch = List[U64].WithCapacity(128)
+		var c: I64 = 0
+		for c < 128 {
+			let ch = c as U32
+			var m: U64 = 0 as U64
+			var sPc = 0
+			for sPc < numStates {
+				let k = nfaKinds[sPc]
+				let accepted = if k == NFA_KIND_ANY_CHAR {
+					true
+				} else if k == NFA_KIND_ANY_NON_SLASH {
+					ch != CP_SLASH
+				} else if k == NFA_KIND_LITERAL {
+					if caseInsensitive {
+						ToAsciiLowerCp(ch) == ToAsciiLowerCp(nfaLits[sPc])
+					} else {
+						ch == nfaLits[sPc]
+					}
+				} else if k == NFA_KIND_CHAR_CLASS {
+					TokenMatches(nfa[sPc].tok, ch, true, caseInsensitive)
+				} else {
+					false
+				}
+				if accepted {
+					m = m | ((1 as U64) << (sPc as U64))
+				}
+				sPc += 1
+			}
+			nfaAsciiMatch.Push(m)
+			c += 1
+		}
+	}
+	.Ok(CompiledBranch{
+		segments: segs
+		hasInlineGlobstar: hasInlineGlobstar
+		hasTrailingSlash: hasTrailingSlash
+		nfa: nfa
+		nfaUseBitset: nfaUseBitset
+		nfaInitMask: nfaInitMask
+		nfaMatchMask: nfaMatchMask
+		nfaNextEps: nfaNextEps
+		nfaAsciiMatch: nfaAsciiMatch
+		nfaKinds: nfaKinds
+		nfaLits: nfaLits
+		firstFlexSeg: firstFlexSeg
+	})
+}
